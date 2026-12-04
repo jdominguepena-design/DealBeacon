@@ -39,14 +39,22 @@ export function parseArcGISTimestamp(timestamp: number | null | undefined): Date
   return new Date(timestamp);
 }
 
+export type EvaluateHotlineFeatureResult =
+  | { status: 'ELIGIBLE'; record: NormalizedHotlineRecord }
+  | { status: 'EXCLUDED_SENSITIVE'; category: string; objectId: number; globalId: string }
+  | { status: 'INVALID'; reason: string };
+
 /**
- * Normalizes an incoming raw ArcGIS feature into our schema DTO.
- * Excludes sensitive fields, handles date fallbacks, and computes content fingerprint.
+ * Evaluates and normalizes an incoming raw ArcGIS feature, explicitly distinguishing
+ * eligible records, excluded sensitive categories, and malformed/invalid records.
  */
-export function normalizeHotlineFeature(feature: ArcGISFeature): NormalizedHotlineRecord | null {
-  const { attributes, geometry } = feature;
+export function evaluateHotlineFeature(feature: ArcGISFeature): EvaluateHotlineFeatureResult {
+  const { attributes, geometry } = feature || ({} as ArcGISFeature);
   if (!attributes || typeof attributes.objectid !== 'number' || !attributes.globalid) {
-    return null;
+    return {
+      status: 'INVALID',
+      reason: 'Missing required attributes (objectid or globalid)',
+    };
   }
 
   // Filter out any categories explicitly excluded in Phase 1
@@ -54,7 +62,12 @@ export function normalizeHotlineFeature(feature: ArcGISFeature): NormalizedHotli
     attributes.report_category &&
     OMAHA_HOTLINE_CONFIG.excludedCategories.includes(attributes.report_category as any)
   ) {
-    return null;
+    return {
+      status: 'EXCLUDED_SENSITIVE',
+      category: attributes.report_category,
+      objectId: attributes.objectid,
+      globalId: attributes.globalid,
+    };
   }
 
   // Fallback chain for reportedAt: SUBMITDT -> CreationDate
@@ -112,26 +125,38 @@ export function normalizeHotlineFeature(feature: ArcGISFeature): NormalizedHotli
   const snapshotIdentifier = `${attributes.globalid}@${contentHash}`;
 
   return {
-    sourceName: OMAHA_HOTLINE_CONFIG.sourceName,
-    sourceGlobalId: attributes.globalid,
-    sourceObjectId: attributes.objectid,
-    requestId: attributes.RequestID || null,
-    reportCategory: attributes.report_category || null,
-    problemType: attributes.PROBTYPE || null,
-    locationText: attributes.LOCDESC || null,
-    status: attributes.STATUS || null,
-    recordKind: OMAHA_HOTLINE_CONFIG.recordKind,
-    reportedAt,
-    reportedAtSource,
-    completedAt: actDate,
-    sourceCreatedAt: creationDate,
-    sourceEditedAt: editDate,
-    latitude,
-    longitude,
-    publicView: attributes.PUBLICVIEW || 'Yes',
-    sourceUrl,
-    sanitizedPayload,
-    contentHash,
-    snapshotIdentifier,
+    status: 'ELIGIBLE',
+    record: {
+      sourceName: OMAHA_HOTLINE_CONFIG.sourceName,
+      sourceGlobalId: attributes.globalid,
+      sourceObjectId: attributes.objectid,
+      requestId: attributes.RequestID || null,
+      reportCategory: attributes.report_category || null,
+      problemType: attributes.PROBTYPE || null,
+      locationText: attributes.LOCDESC || null,
+      status: attributes.STATUS || null,
+      recordKind: OMAHA_HOTLINE_CONFIG.recordKind,
+      reportedAt,
+      reportedAtSource,
+      completedAt: actDate,
+      sourceCreatedAt: creationDate,
+      sourceEditedAt: editDate,
+      latitude,
+      longitude,
+      publicView: attributes.PUBLICVIEW || 'Yes',
+      sourceUrl,
+      sanitizedPayload,
+      contentHash,
+      snapshotIdentifier,
+    },
   };
+}
+
+/**
+ * Normalizes an incoming raw ArcGIS feature into our schema DTO.
+ * Excludes sensitive fields, handles date fallbacks, and computes content fingerprint.
+ */
+export function normalizeHotlineFeature(feature: ArcGISFeature): NormalizedHotlineRecord | null {
+  const evaluated = evaluateHotlineFeature(feature);
+  return evaluated.status === 'ELIGIBLE' ? evaluated.record : null;
 }
