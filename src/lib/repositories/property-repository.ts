@@ -10,9 +10,21 @@ import {
   classifyHotlineInvestorRelevance,
   buildConditionComplaintPrismaWhere,
 } from '../relevance-policy';
-import { CodeViolationDTO } from '@/types';
+import { CodeViolationDTO, CodeEnforcementPublisherContext } from '@/types';
+import {
+  OFFICIALLY_CLOSED_STAGES,
+  PropertyCodeEnforcementSummary,
+  summarizePropertyCodeEnforcement,
+} from '../code-enforcement/freshness';
 
 export { DISPUTED_HOTLINE_REQUEST_IDS, type HotlineInvestorRelevance };
+export type { PropertyCodeEnforcementSummary };
+
+export type CodeEnforcementFilterMode =
+  | 'LATEST_ACTIVE_FEED'
+  | 'ABSENT_FROM_ACTIVE_FEED'
+  | 'HISTORICAL_ONLY'
+  | 'ANY_CODE_CASE';
 
 /**
  * Filter parameters for querying eligible Omaha properties.
@@ -31,6 +43,11 @@ export interface EligiblePropertyFilterParams {
   hasAuthoritativeAddress?: boolean; // Filter by whether parcel has assigned street situs
   hasTaxSaleRecord?: boolean;        // Filter properties with linked tax sale snapshot record
   hasPropertyConditionComplaint?: boolean; // Filter properties with potential condition complaint
+  codeEnforcementFilter?: CodeEnforcementFilterMode; // Provenance-aware code enforcement filter
+  hasLatestActiveFeedVacancy?: boolean;    // Strictly PRESENT_IN_ACTIVE_FEED & isVacant & non-closed
+  hasLatestActiveFeedDemoOrder?: boolean;  // Strictly PRESENT_IN_ACTIVE_FEED & hasDemoOrder & non-closed
+  hasHistoricalOnlyVacancy?: boolean;      // Strictly HISTORICAL_BASELINE_ONLY & isVacant, excluding active-feed vacancy
+  hasHistoricalOnlyDemoOrder?: boolean;    // Strictly HISTORICAL_BASELINE_ONLY & hasDemoOrder, excluding active-feed demo
 }
 
 /**
@@ -135,6 +152,7 @@ export interface RealPropertySummaryDTO {
   treasurerUrl: string | null;
   hasTaxSaleRecord: boolean;
   hasPropertyConditionComplaint: boolean;
+  codeEnforcementSummary: PropertyCodeEnforcementSummary;
   owner: {
     ownerName: string | null;
     ownerClassification: DisplayOwnerClassification;
@@ -222,6 +240,7 @@ export interface RealPropertyDetailDTO extends RealPropertySummaryDTO {
   hotlineReports: PropertyHotlineReportDTO[];
   taxLiens: PropertyTaxLienDTO[];
   codeViolations: CodeViolationDTO[];
+  codeEnforcementPublisherContext: CodeEnforcementPublisherContext | null;
 }
 
 /**
@@ -235,10 +254,202 @@ export function sanitizePagination(pagination?: PaginationParams): { page: numbe
   return { page, pageSize, skip };
 }
 
+const CLOSED_STAGES_ARRAY = Array.from(OFFICIALLY_CLOSED_STAGES);
+
+/**
+ * Builds provenance-aware Prisma WHERE conditions for code-enforcement filters.
+ * Strictly separates latest-active-feed cases from historical-only 2024 baseline records
+ * and ensures vacancy/demolition filters never match historical-only flags.
+ */
+export function buildCodeEnforcementPrismaConditions(
+  filters?: Pick<
+    EligiblePropertyFilterParams,
+    | 'codeEnforcementFilter'
+    | 'hasLatestActiveFeedVacancy'
+    | 'hasLatestActiveFeedDemoOrder'
+    | 'hasHistoricalOnlyVacancy'
+    | 'hasHistoricalOnlyDemoOrder'
+  >
+): Prisma.PropertyWhereInput[] {
+  if (!filters) return [];
+  const conditions: Prisma.PropertyWhereInput[] = [];
+
+  if (filters.codeEnforcementFilter === 'LATEST_ACTIVE_FEED') {
+    conditions.push({
+      codeViolations: {
+        some: {
+          activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
+          enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
+        },
+      },
+    });
+  } else if (filters.codeEnforcementFilter === 'ABSENT_FROM_ACTIVE_FEED') {
+    conditions.push({
+      codeViolations: {
+        some: {
+          activeFeedStatus: 'ABSENT_FROM_LATEST_ACTIVE',
+          enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
+        },
+      },
+    });
+  } else if (filters.codeEnforcementFilter === 'HISTORICAL_ONLY') {
+    conditions.push({
+      codeViolations: {
+        some: {
+          activeFeedStatus: 'HISTORICAL_BASELINE_ONLY',
+        },
+      },
+    });
+    conditions.push({
+      codeViolations: {
+        none: {
+          activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
+          enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
+        },
+      },
+    });
+  } else if (filters.codeEnforcementFilter === 'ANY_CODE_CASE') {
+    conditions.push({
+      codeViolations: {
+        some: {},
+      },
+    });
+  }
+
+  if (filters.hasLatestActiveFeedVacancy === true) {
+    conditions.push({
+      codeViolations: {
+        some: {
+          activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
+          isVacant: true,
+          enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
+        },
+      },
+    });
+  } else if (filters.hasLatestActiveFeedVacancy === false) {
+    conditions.push({
+      codeViolations: {
+        none: {
+          activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
+          isVacant: true,
+          enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
+        },
+      },
+    });
+  }
+
+  if (filters.hasLatestActiveFeedDemoOrder === true) {
+    conditions.push({
+      codeViolations: {
+        some: {
+          activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
+          hasDemoOrder: true,
+          enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
+        },
+      },
+    });
+  } else if (filters.hasLatestActiveFeedDemoOrder === false) {
+    conditions.push({
+      codeViolations: {
+        none: {
+          activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
+          hasDemoOrder: true,
+          enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
+        },
+      },
+    });
+  }
+
+  if (filters.hasHistoricalOnlyVacancy === true) {
+    conditions.push({
+      codeViolations: {
+        some: {
+          activeFeedStatus: 'HISTORICAL_BASELINE_ONLY',
+          isVacant: true,
+        },
+      },
+    });
+    conditions.push({
+      codeViolations: {
+        none: {
+          activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
+          isVacant: true,
+          enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
+        },
+      },
+    });
+  }
+
+  if (filters.hasHistoricalOnlyDemoOrder === true) {
+    conditions.push({
+      codeViolations: {
+        some: {
+          activeFeedStatus: 'HISTORICAL_BASELINE_ONLY',
+          hasDemoOrder: true,
+        },
+      },
+    });
+    conditions.push({
+      codeViolations: {
+        none: {
+          activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
+          hasDemoOrder: true,
+          enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
+        },
+      },
+    });
+  }
+
+  return conditions;
+}
+
+/**
+ * Fetches authoritative publisher-freshness metadata from the latest successful
+ * OMAHA_CODE_VIOLATIONS_ACTIVE IngestionRun. Never invents timestamps.
+ */
+export async function getActiveCodeFeedPublisherContext(
+  db: PrismaClient = defaultPrisma
+): Promise<CodeEnforcementPublisherContext | null> {
+  try {
+    const latestRun = await db.ingestionRun.findFirst({
+      where: {
+        sourceName: 'OMAHA_CODE_VIOLATIONS_ACTIVE',
+        status: 'SUCCESS',
+      },
+      orderBy: [{ completedAt: 'desc' }, { startedAt: 'desc' }],
+      select: {
+        id: true,
+        sourceName: true,
+        completedAt: true,
+        statsJson: true,
+      },
+    });
+
+    if (!latestRun) return null;
+
+    const stats = (latestRun.statsJson as Record<string, any>) || {};
+    return {
+      sourceName: latestRun.sourceName,
+      latestRunId: latestRun.id,
+      lastObservedAt: latestRun.completedAt ? latestRun.completedAt.toISOString() : null,
+      upstreamLayerLastEditAt:
+        typeof stats.upstreamLayerLastEditAt === 'string'
+          ? stats.upstreamLayerLastEditAt
+          : null,
+      upstreamMaxCaseUpdatedAt:
+        typeof stats.upstreamMaxCaseUpdatedAt === 'string'
+          ? stats.upstreamMaxCaseUpdatedAt
+          : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Builds the strict Prisma WHERE clause enforcing INVESTOR_ELIGIBLE_WHERE.
  */
-function buildPrismaWhere(filters?: EligiblePropertyFilterParams): Prisma.PropertyWhereInput {
+export function buildPrismaWhere(filters?: EligiblePropertyFilterParams): Prisma.PropertyWhereInput {
   const where: Prisma.PropertyWhereInput = {
     ...INVESTOR_ELIGIBLE_WHERE, // Absolute fail-closed predicate: municipalJurisdiction: 'INSIDE_OMAHA'
   };
@@ -354,13 +565,25 @@ function buildPrismaWhere(filters?: EligiblePropertyFilterParams): Prisma.Proper
     };
   }
 
+  // Provenance-aware Code Enforcement filters
+  const codeConditions = buildCodeEnforcementPrismaConditions(filters);
+  if (codeConditions.length > 0) {
+    where.AND = [
+      ...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []),
+      ...codeConditions,
+    ];
+  }
+
   return where;
 }
 
 /**
  * Maps a raw Prisma Property record to RealPropertySummaryDTO.
  */
-function mapToSummaryDTO(record: any): RealPropertySummaryDTO {
+function mapToSummaryDTO(
+  record: any,
+  publisherContext?: CodeEnforcementPublisherContext | null
+): RealPropertySummaryDTO {
   const primaryOwner = record.ownershipRecords?.[0] ?? null;
   const primarySource = record.sourceRecords?.[0] ?? null;
 
@@ -399,6 +622,11 @@ function mapToSummaryDTO(record: any): RealPropertySummaryDTO {
     )
   );
 
+  const codeEnforcementSummary = summarizePropertyCodeEnforcement(
+    record.codeViolations ? mapCodeViolations(record.codeViolations) : [],
+    { publisherContext }
+  );
+
   return {
     id: record.id,
     parcelId: record.parcelId, // Strict preservation of leading zeros
@@ -426,6 +654,7 @@ function mapToSummaryDTO(record: any): RealPropertySummaryDTO {
     treasurerUrl: record.treasurerUrl ?? null,
     hasTaxSaleRecord,
     hasPropertyConditionComplaint,
+    codeEnforcementSummary,
     owner: primaryOwner
       ? {
           ownerName: primaryOwner.ownerName ?? null,
@@ -459,6 +688,33 @@ export async function countEligibleProperties(
   return db.property.count({ where });
 }
 
+const CODE_VIOLATION_SUMMARY_SELECT = {
+  id: true,
+  propertyId: true,
+  caseNumber: true,
+  sourceName: true,
+  enforcementStage: true,
+  statusCurrent: true,
+  statusCurrentMapped: true,
+  status: true,
+  severity: true,
+  violationType: true,
+  isVacant: true,
+  vacateReason: true,
+  hasDemoOrder: true,
+  demoIssuedDate: true,
+  openedDate: true,
+  complianceDate: true,
+  lastUpdatedSource: true,
+  activeFeedStatus: true,
+  firstSeenInActiveFeedAt: true,
+  lastSeenInActiveFeedAt: true,
+  absentFromActiveFeedAt: true,
+  lastActiveSnapshotRunId: true,
+  latestSourceRecordId: true,
+  createdAt: true,
+} as const;
+
 /**
  * Lists eligible Omaha properties with bounded pagination, deterministic ordering, and relational links.
  */
@@ -466,12 +722,16 @@ export async function listEligibleProperties(
   filters?: EligiblePropertyFilterParams,
   pagination?: PaginationParams,
   db: PrismaClient = defaultPrisma
-): Promise<{ properties: RealPropertySummaryDTO[]; meta: PaginationMeta }> {
+): Promise<{
+  properties: RealPropertySummaryDTO[];
+  meta: PaginationMeta;
+  codeEnforcementPublisherContext: CodeEnforcementPublisherContext | null;
+}> {
   const { page, pageSize, skip } = sanitizePagination(pagination);
   const where = buildPrismaWhere(filters);
 
-  // Parallel query for count and paginated items
-  const [totalRecords, records] = await Promise.all([
+  // Parallel query for count, paginated items, and active-feed publisher freshness metadata
+  const [totalRecords, records, publisherContext] = await Promise.all([
     db.property.count({ where }),
     db.property.findMany({
       where,
@@ -520,6 +780,9 @@ export async function listEligibleProperties(
             matchAuditJson: true,
           },
         },
+        codeViolations: {
+          select: CODE_VIOLATION_SUMMARY_SELECT,
+        },
         ownershipRecords: {
           take: 1,
           select: {
@@ -542,6 +805,7 @@ export async function listEligibleProperties(
         },
       },
     }),
+    getActiveCodeFeedPublisherContext(db),
   ]);
 
   const totalPages = Math.ceil(totalRecords / pageSize);
@@ -556,8 +820,9 @@ export async function listEligibleProperties(
   };
 
   return {
-    properties: records.map(mapToSummaryDTO),
+    properties: records.map((r) => mapToSummaryDTO(r, publisherContext)),
     meta,
+    codeEnforcementPublisherContext: publisherContext,
   };
 }
 
@@ -687,6 +952,24 @@ export function mapCodeViolations(records?: any[] | null): CodeViolationDTO[] {
     originalState: v.originalState ?? null,
     originalZip: v.originalZip ?? null,
     accelaUrl: v.accelaUrl ?? null,
+    latestSourceRecordId: v.latestSourceRecordId ?? null,
+    activeFeedStatus: v.activeFeedStatus ?? undefined,
+    firstSeenInActiveFeedAt: v.firstSeenInActiveFeedAt
+      ? (typeof v.firstSeenInActiveFeedAt === 'string'
+          ? v.firstSeenInActiveFeedAt
+          : v.firstSeenInActiveFeedAt.toISOString())
+      : null,
+    lastSeenInActiveFeedAt: v.lastSeenInActiveFeedAt
+      ? (typeof v.lastSeenInActiveFeedAt === 'string'
+          ? v.lastSeenInActiveFeedAt
+          : v.lastSeenInActiveFeedAt.toISOString())
+      : null,
+    absentFromActiveFeedAt: v.absentFromActiveFeedAt
+      ? (typeof v.absentFromActiveFeedAt === 'string'
+          ? v.absentFromActiveFeedAt
+          : v.absentFromActiveFeedAt.toISOString())
+      : null,
+    lastActiveSnapshotRunId: v.lastActiveSnapshotRunId ?? null,
   }));
 }
 
@@ -698,142 +981,151 @@ export async function getEligiblePropertyById(
   id: string,
   db: PrismaClient = defaultPrisma
 ): Promise<RealPropertyDetailDTO | null> {
-  const record = await db.property.findFirst({
-    where: {
-      id,
-      ...INVESTOR_ELIGIBLE_WHERE, // Strict fail-closed eligibility check
-    },
-    select: {
-      id: true,
-      parcelId: true,
-      address: true,
-      hasAuthoritativeAddress: true,
-      city: true,
-      state: true,
-      zip: true,
-      propertyType: true,
-      countyClass: true,
-      yearBuilt: true,
-      squareFeet: true,
-      lotSizeSqFt: true,
-      condition: true,
-      quality: true,
-      legalDescription: true,
-      dcaAccountType: true,
-      latitude: true,
-      longitude: true,
-      geometryGeoJson: true,
-      municipalJurisdiction: true,
-      assessorUrl: true,
-      treasurerUrl: true,
-      ownershipRecords: {
-        take: 1,
-        select: {
-          ownerName: true,
-          mailingAddress: true,
-          mailingCity: true,
-          mailingState: true,
-          mailingZip: true,
-          isAbsentee: true,
-          isOutOfState: true,
-          isCorporate: true,
-          absenteeStatus: true,
-          outOfStateStatus: true,
-          corporateStatus: true,
+  const [record, publisherContext] = await Promise.all([
+    db.property.findFirst({
+      where: {
+        id,
+        ...INVESTOR_ELIGIBLE_WHERE, // Strict fail-closed eligibility check
+      },
+      select: {
+        id: true,
+        parcelId: true,
+        address: true,
+        hasAuthoritativeAddress: true,
+        city: true,
+        state: true,
+        zip: true,
+        propertyType: true,
+        countyClass: true,
+        yearBuilt: true,
+        squareFeet: true,
+        lotSizeSqFt: true,
+        condition: true,
+        quality: true,
+        legalDescription: true,
+        dcaAccountType: true,
+        latitude: true,
+        longitude: true,
+        geometryGeoJson: true,
+        municipalJurisdiction: true,
+        assessorUrl: true,
+        treasurerUrl: true,
+        ownershipRecords: {
+          take: 1,
+          select: {
+            ownerName: true,
+            mailingAddress: true,
+            mailingCity: true,
+            mailingState: true,
+            mailingZip: true,
+            isAbsentee: true,
+            isOutOfState: true,
+            isCorporate: true,
+            absenteeStatus: true,
+            outOfStateStatus: true,
+            corporateStatus: true,
+          },
+        },
+        sourceRecords: {
+          take: 1,
+          select: {
+            sourceName: true,
+            sourceRecordId: true,
+            ingestionRunId: true,
+            matchedStatus: true,
+            ingestedAt: true,
+          },
+        },
+        hotlineReports: {
+          select: {
+            id: true,
+            requestId: true,
+            reportCategory: true,
+            problemType: true,
+            locationText: true,
+            status: true,
+            recordKind: true,
+            reportedAt: true,
+            completedAt: true,
+            sourceUrl: true,
+            sourceObjectId: true,
+            matchStatus: true,
+            matchMethod: true,
+            matchConfidence: true,
+            matchAuditJson: true,
+          },
+          orderBy: { reportedAt: 'desc' },
+        },
+        taxLienRecords: {
+          select: {
+            id: true,
+            sourceName: true,
+            sourceObjectId: true,
+            sourcePin: true,
+            taxYear: true,
+            amountCents: true,
+            amountFormatted: true,
+            observationStatus: true,
+            matchStatus: true,
+            firstObservedAt: true,
+            lastObservedAt: true,
+          },
+          orderBy: { taxYear: 'desc' },
+        },
+        codeViolations: {
+          select: {
+            id: true,
+            propertyId: true,
+            caseNumber: true,
+            sourcePin: true,
+            matchStatus: true,
+            caseType: true,
+            caseRecordClassMapped: true,
+            statusCurrent: true,
+            statusCurrentMapped: true,
+            enforcementStage: true,
+            violationType: true,
+            severity: true,
+            status: true,
+            description: true,
+            inspectorNotes: true,
+            violationDate: true,
+            isVacant: true,
+            vacateReason: true,
+            hasDemoOrder: true,
+            demoIssuedDate: true,
+            openedDate: true,
+            initialInspectionDate: true,
+            lastReInspectionDate: true,
+            complianceDeadline: true,
+            complianceDate: true,
+            lastUpdatedSource: true,
+            originalAddress: true,
+            originalCity: true,
+            originalState: true,
+            originalZip: true,
+            accelaUrl: true,
+            sourceName: true,
+            sourceObjectId: true,
+            sourceGlobalId: true,
+            latestSourceRecordId: true,
+            activeFeedStatus: true,
+            firstSeenInActiveFeedAt: true,
+            lastSeenInActiveFeedAt: true,
+            absentFromActiveFeedAt: true,
+            lastActiveSnapshotRunId: true,
+            createdAt: true,
+          },
+          orderBy: [{ openedDate: 'desc' }, { createdAt: 'desc' }],
         },
       },
-      sourceRecords: {
-        take: 1,
-        select: {
-          sourceName: true,
-          sourceRecordId: true,
-          ingestionRunId: true,
-          matchedStatus: true,
-          ingestedAt: true,
-        },
-      },
-      hotlineReports: {
-        select: {
-          id: true,
-          requestId: true,
-          reportCategory: true,
-          problemType: true,
-          locationText: true,
-          status: true,
-          recordKind: true,
-          reportedAt: true,
-          completedAt: true,
-          sourceUrl: true,
-          sourceObjectId: true,
-          matchStatus: true,
-          matchMethod: true,
-          matchConfidence: true,
-          matchAuditJson: true,
-        },
-        orderBy: { reportedAt: 'desc' },
-      },
-      taxLienRecords: {
-        select: {
-          id: true,
-          sourceName: true,
-          sourceObjectId: true,
-          sourcePin: true,
-          taxYear: true,
-          amountCents: true,
-          amountFormatted: true,
-          observationStatus: true,
-          matchStatus: true,
-          firstObservedAt: true,
-          lastObservedAt: true,
-        },
-        orderBy: { taxYear: 'desc' },
-      },
-      codeViolations: {
-        select: {
-          id: true,
-          propertyId: true,
-          caseNumber: true,
-          sourcePin: true,
-          matchStatus: true,
-          caseType: true,
-          caseRecordClassMapped: true,
-          statusCurrent: true,
-          statusCurrentMapped: true,
-          enforcementStage: true,
-          violationType: true,
-          severity: true,
-          status: true,
-          description: true,
-          inspectorNotes: true,
-          violationDate: true,
-          isVacant: true,
-          vacateReason: true,
-          hasDemoOrder: true,
-          demoIssuedDate: true,
-          openedDate: true,
-          initialInspectionDate: true,
-          lastReInspectionDate: true,
-          complianceDeadline: true,
-          complianceDate: true,
-          lastUpdatedSource: true,
-          originalAddress: true,
-          originalCity: true,
-          originalState: true,
-          originalZip: true,
-          accelaUrl: true,
-          sourceName: true,
-          sourceObjectId: true,
-          sourceGlobalId: true,
-          createdAt: true,
-        },
-        orderBy: [{ openedDate: 'desc' }, { createdAt: 'desc' }],
-      },
-    },
-  });
+    }),
+    getActiveCodeFeedPublisherContext(db),
+  ]);
 
   if (!record) return null;
 
-  const summary = mapToSummaryDTO(record);
+  const summary = mapToSummaryDTO(record, publisherContext);
   const primaryOwner = record.ownershipRecords?.[0] ?? null;
   const primarySource = record.sourceRecords?.[0] ?? null;
 
@@ -889,6 +1181,7 @@ export async function getEligiblePropertyById(
     hotlineReports: mapHotlineReports(record.hotlineReports),
     taxLiens: mapTaxLiens(record.taxLienRecords),
     codeViolations: mapCodeViolations(record.codeViolations),
+    codeEnforcementPublisherContext: publisherContext,
   };
 }
 
@@ -903,142 +1196,151 @@ export async function getEligiblePropertyByPin(
   const cleanPin = pin.trim();
   if (!cleanPin) return null;
 
-  const record = await db.property.findFirst({
-    where: {
-      parcelId: cleanPin,
-      ...INVESTOR_ELIGIBLE_WHERE, // Strict fail-closed eligibility check
-    },
-    select: {
-      id: true,
-      parcelId: true,
-      address: true,
-      hasAuthoritativeAddress: true,
-      city: true,
-      state: true,
-      zip: true,
-      propertyType: true,
-      countyClass: true,
-      yearBuilt: true,
-      squareFeet: true,
-      lotSizeSqFt: true,
-      condition: true,
-      quality: true,
-      legalDescription: true,
-      dcaAccountType: true,
-      latitude: true,
-      longitude: true,
-      geometryGeoJson: true,
-      municipalJurisdiction: true,
-      assessorUrl: true,
-      treasurerUrl: true,
-      ownershipRecords: {
-        take: 1,
-        select: {
-          ownerName: true,
-          mailingAddress: true,
-          mailingCity: true,
-          mailingState: true,
-          mailingZip: true,
-          isAbsentee: true,
-          isOutOfState: true,
-          isCorporate: true,
-          absenteeStatus: true,
-          outOfStateStatus: true,
-          corporateStatus: true,
+  const [record, publisherContext] = await Promise.all([
+    db.property.findFirst({
+      where: {
+        parcelId: cleanPin,
+        ...INVESTOR_ELIGIBLE_WHERE, // Strict fail-closed eligibility check
+      },
+      select: {
+        id: true,
+        parcelId: true,
+        address: true,
+        hasAuthoritativeAddress: true,
+        city: true,
+        state: true,
+        zip: true,
+        propertyType: true,
+        countyClass: true,
+        yearBuilt: true,
+        squareFeet: true,
+        lotSizeSqFt: true,
+        condition: true,
+        quality: true,
+        legalDescription: true,
+        dcaAccountType: true,
+        latitude: true,
+        longitude: true,
+        geometryGeoJson: true,
+        municipalJurisdiction: true,
+        assessorUrl: true,
+        treasurerUrl: true,
+        ownershipRecords: {
+          take: 1,
+          select: {
+            ownerName: true,
+            mailingAddress: true,
+            mailingCity: true,
+            mailingState: true,
+            mailingZip: true,
+            isAbsentee: true,
+            isOutOfState: true,
+            isCorporate: true,
+            absenteeStatus: true,
+            outOfStateStatus: true,
+            corporateStatus: true,
+          },
+        },
+        sourceRecords: {
+          take: 1,
+          select: {
+            sourceName: true,
+            sourceRecordId: true,
+            ingestionRunId: true,
+            matchedStatus: true,
+            ingestedAt: true,
+          },
+        },
+        hotlineReports: {
+          select: {
+            id: true,
+            requestId: true,
+            reportCategory: true,
+            problemType: true,
+            locationText: true,
+            status: true,
+            recordKind: true,
+            reportedAt: true,
+            completedAt: true,
+            sourceUrl: true,
+            sourceObjectId: true,
+            matchStatus: true,
+            matchMethod: true,
+            matchConfidence: true,
+            matchAuditJson: true,
+          },
+          orderBy: { reportedAt: 'desc' },
+        },
+        taxLienRecords: {
+          select: {
+            id: true,
+            sourceName: true,
+            sourceObjectId: true,
+            sourcePin: true,
+            taxYear: true,
+            amountCents: true,
+            amountFormatted: true,
+            observationStatus: true,
+            matchStatus: true,
+            firstObservedAt: true,
+            lastObservedAt: true,
+          },
+          orderBy: { taxYear: 'desc' },
+        },
+        codeViolations: {
+          select: {
+            id: true,
+            propertyId: true,
+            caseNumber: true,
+            sourcePin: true,
+            matchStatus: true,
+            caseType: true,
+            caseRecordClassMapped: true,
+            statusCurrent: true,
+            statusCurrentMapped: true,
+            enforcementStage: true,
+            violationType: true,
+            severity: true,
+            status: true,
+            description: true,
+            inspectorNotes: true,
+            violationDate: true,
+            isVacant: true,
+            vacateReason: true,
+            hasDemoOrder: true,
+            demoIssuedDate: true,
+            openedDate: true,
+            initialInspectionDate: true,
+            lastReInspectionDate: true,
+            complianceDeadline: true,
+            complianceDate: true,
+            lastUpdatedSource: true,
+            originalAddress: true,
+            originalCity: true,
+            originalState: true,
+            originalZip: true,
+            accelaUrl: true,
+            sourceName: true,
+            sourceObjectId: true,
+            sourceGlobalId: true,
+            latestSourceRecordId: true,
+            activeFeedStatus: true,
+            firstSeenInActiveFeedAt: true,
+            lastSeenInActiveFeedAt: true,
+            absentFromActiveFeedAt: true,
+            lastActiveSnapshotRunId: true,
+            createdAt: true,
+          },
+          orderBy: [{ openedDate: 'desc' }, { createdAt: 'desc' }],
         },
       },
-      sourceRecords: {
-        take: 1,
-        select: {
-          sourceName: true,
-          sourceRecordId: true,
-          ingestionRunId: true,
-          matchedStatus: true,
-          ingestedAt: true,
-        },
-      },
-      hotlineReports: {
-        select: {
-          id: true,
-          requestId: true,
-          reportCategory: true,
-          problemType: true,
-          locationText: true,
-          status: true,
-          recordKind: true,
-          reportedAt: true,
-          completedAt: true,
-          sourceUrl: true,
-          sourceObjectId: true,
-          matchStatus: true,
-          matchMethod: true,
-          matchConfidence: true,
-          matchAuditJson: true,
-        },
-        orderBy: { reportedAt: 'desc' },
-      },
-      taxLienRecords: {
-        select: {
-          id: true,
-          sourceName: true,
-          sourceObjectId: true,
-          sourcePin: true,
-          taxYear: true,
-          amountCents: true,
-          amountFormatted: true,
-          observationStatus: true,
-          matchStatus: true,
-          firstObservedAt: true,
-          lastObservedAt: true,
-        },
-        orderBy: { taxYear: 'desc' },
-      },
-      codeViolations: {
-        select: {
-          id: true,
-          propertyId: true,
-          caseNumber: true,
-          sourcePin: true,
-          matchStatus: true,
-          caseType: true,
-          caseRecordClassMapped: true,
-          statusCurrent: true,
-          statusCurrentMapped: true,
-          enforcementStage: true,
-          violationType: true,
-          severity: true,
-          status: true,
-          description: true,
-          inspectorNotes: true,
-          violationDate: true,
-          isVacant: true,
-          vacateReason: true,
-          hasDemoOrder: true,
-          demoIssuedDate: true,
-          openedDate: true,
-          initialInspectionDate: true,
-          lastReInspectionDate: true,
-          complianceDeadline: true,
-          complianceDate: true,
-          lastUpdatedSource: true,
-          originalAddress: true,
-          originalCity: true,
-          originalState: true,
-          originalZip: true,
-          accelaUrl: true,
-          sourceName: true,
-          sourceObjectId: true,
-          sourceGlobalId: true,
-          createdAt: true,
-        },
-        orderBy: [{ openedDate: 'desc' }, { createdAt: 'desc' }],
-      },
-    },
-  });
+    }),
+    getActiveCodeFeedPublisherContext(db),
+  ]);
 
   if (!record) return null;
 
-  const summary = mapToSummaryDTO(record);
+  const summary = mapToSummaryDTO(record, publisherContext);
   const primaryOwner = record.ownershipRecords?.[0] ?? null;
   const primarySource = record.sourceRecords?.[0] ?? null;
 
@@ -1094,6 +1396,7 @@ export async function getEligiblePropertyByPin(
     hotlineReports: mapHotlineReports(record.hotlineReports),
     taxLiens: mapTaxLiens(record.taxLienRecords),
     codeViolations: mapCodeViolations(record.codeViolations),
+    codeEnforcementPublisherContext: publisherContext,
   };
 }
 
@@ -1131,6 +1434,7 @@ export async function getDashboardMetrics(
     unassignedAddress,
     propertyTypeGroups,
     recentPreviewRecords,
+    publisherContext,
   ] = await Promise.all([
     // Total inside Omaha
     db.property.count({ where }),
@@ -1221,6 +1525,9 @@ export async function getDashboardMetrics(
         municipalJurisdiction: true,
         assessorUrl: true,
         treasurerUrl: true,
+        codeViolations: {
+          select: CODE_VIOLATION_SUMMARY_SELECT,
+        },
         ownershipRecords: {
           take: 1,
           select: {
@@ -1243,6 +1550,7 @@ export async function getDashboardMetrics(
         },
       },
     }),
+    getActiveCodeFeedPublisherContext(db),
   ]);
 
   const typeLabels: Record<string, string> = {
@@ -1275,7 +1583,9 @@ export async function getDashboardMetrics(
     likelyAbsentee,
     unassignedAddress,
     propertyTypeDistribution,
-    recentPreviewProperties: recentPreviewRecords.map(mapToSummaryDTO),
+    recentPreviewProperties: recentPreviewRecords.map((r) =>
+      mapToSummaryDTO(r, publisherContext)
+    ),
   };
 }
 

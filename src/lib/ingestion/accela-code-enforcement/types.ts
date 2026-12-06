@@ -34,6 +34,11 @@ export type EnforcementStage =
   | 'CLOSED_HISTORICAL'
   | 'UNKNOWN_STAGE';
 
+export type ActiveViolationFeedStatus =
+  | 'PRESENT_IN_ACTIVE_FEED'
+  | 'ABSENT_FROM_LATEST_ACTIVE'
+  | 'HISTORICAL_BASELINE_ONLY';
+
 export type CollectorMode = 'incremental' | 'full';
 export type CollectorSource = 'historical' | 'active';
 
@@ -47,8 +52,22 @@ export interface AccelaCollectorOptions {
   maxRecords?: number;
   maxIncrementalThreshold?: number;
   maxSnapshotThreshold?: number;
+  /** Minimum allowed ratio of upstream active count vs prior active cohort (default 0.5). */
+  minSnapshotRatio?: number;
+  /** Maximum fraction of prior active cases allowed to become absent in one run without explicit review override (default 0.25). */
+  maxAbsenceChangeRatio?: number;
+  /** Explicit operator override for reviewed large snapshot drops / high absence deltas. */
+  allowLargeChangeReviewOverride?: boolean;
   sinceDate?: Date;
   offset?: number;
+  /** Optional deterministic observation timestamp (primarily for offline tests). */
+  now?: Date;
+  /** Optional HTTP JSON fetcher override (for offline deterministic tests). */
+  fetchJsonFn?: (url: string) => Promise<any>;
+  /** Optional dedicated direct PrismaClient for advisory locking (for offline deterministic tests). */
+  directLockPrisma?: any;
+  /** Optional lifecycle hook invoked after case writes succeed and immediately before absence reconciliation (for failure simulation tests). */
+  beforeAbsenceReconciliationHook?: () => Promise<void>;
 }
 
 export interface AccelaCollectorResult {
@@ -61,6 +80,18 @@ export interface AccelaCollectorResult {
   totalFetched: number;
   totalInserted: number;
   totalUpdated: number;
+  totalUnchanged: number;
+  absentCount: number;
+  reappearedCount: number;
+  historicalToActiveCount: number;
+  sourceSnapshotsCreated: number;
+  fullSnapshotValidated: boolean;
+  caseWritesCompleted: boolean;
+  absenceReconciled: boolean;
+  truncatedByMaxRecords: boolean;
+  expectedUpstreamCount: number | null;
+  upstreamLayerLastEditAt: string | null;
+  upstreamMaxCaseUpdatedAt: string | null;
   matchedCount: number;
   unmatchedCount: number;
   activeViolationsCount: number;

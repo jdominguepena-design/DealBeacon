@@ -3,8 +3,10 @@ import {
   OwnershipRecordDTO,
   TaxRecordDTO,
   CodeViolationDTO,
+  CodeEnforcementPublisherContext,
   SignalDTO,
 } from '@/types';
+import { assessCodeViolation } from '../code-enforcement/freshness';
 
 export interface TimelineSynthesisContext {
   propertyId: string;
@@ -12,6 +14,8 @@ export interface TimelineSynthesisContext {
   taxRecords?: TaxRecordDTO[];
   codeViolations?: CodeViolationDTO[];
   signals?: SignalDTO[];
+  codeEnforcementPublisherContext?: CodeEnforcementPublisherContext | null;
+  referenceDate?: Date;
 }
 
 /**
@@ -78,27 +82,61 @@ export function synthesizePropertyTimeline(
     }
   }
 
-  // 4. Code Enforcement Violations
+  // 4. Code Enforcement Violations (provenance-aware; real municipal event dates only)
   if (context.codeViolations) {
     for (const code of context.codeViolations) {
-      events.push({
-        id: `evt-code-${code.id}`,
-        propertyId: context.propertyId,
-        eventDate: new Date(code.violationDate).toISOString(),
-        eventType: 'CODE_VIOLATION',
-        title: `City Code Case Filed (#${code.caseNumber})`,
-        description: `Violation type: ${code.violationType.replace(/_/g, ' ')}. Status: ${
-          code.status
-        }. Description: ${code.description}${
-          code.inspectorNotes ? ` — Notes: ${code.inspectorNotes}` : ''
-        }`,
-        severity:
-          code.severity === 'CRITICAL'
+      const assessment = assessCodeViolation(code, {
+        publisherContext: context.codeEnforcementPublisherContext,
+        referenceDate: context.referenceDate,
+      });
+
+      const eventDateIso = new Date(
+        code.openedDate || code.violationDate || code.lastUpdatedSource || code.createdAt
+      ).toISOString();
+
+      let titlePrefix = 'City Code Case Filed';
+      if (assessment.evidenceTier === 'OFFICIALLY_CLOSED') {
+        titlePrefix = 'Historical City Code Case (Closed)';
+      } else if (assessment.evidenceTier === 'HISTORICAL_UNCONFIRMED_STAGE') {
+        titlePrefix = 'Historical City Code Case (2024 Extract Only)';
+      } else if (assessment.evidenceTier === 'PREVIOUSLY_IN_ACTIVE_FEED_UNCONFIRMED') {
+        titlePrefix = 'Prior Active-Feed Code Case (Closure Unconfirmed)';
+      } else if (assessment.evidenceTier === 'LATEST_ACTIVE_FEED') {
+        titlePrefix = 'City Code Case (In Latest Active Feed)';
+      }
+
+      let severity: PropertyEventDTO['severity'] = 'INFO';
+      if (assessment.evidenceTier === 'LATEST_ACTIVE_FEED') {
+        severity =
+          assessment.isSevereCase || code.severity === 'CRITICAL'
             ? 'DANGER'
             : code.severity === 'HIGH'
             ? 'WARNING'
-            : 'INFO',
-        sourceRecordId: null,
+            : 'INFO';
+      } else if (
+        assessment.evidenceTier === 'PREVIOUSLY_IN_ACTIVE_FEED_UNCONFIRMED' ||
+        assessment.evidenceTier === 'HISTORICAL_UNCONFIRMED_STAGE'
+      ) {
+        severity = 'WARNING';
+      } else {
+        severity = 'INFO';
+      }
+
+      events.push({
+        id: `evt-code-${code.id}`,
+        propertyId: context.propertyId,
+        eventDate: eventDateIso,
+        eventType: 'CODE_VIOLATION',
+        title: `${titlePrefix} (#${code.caseNumber})`,
+        description: `Source: ${assessment.sourceDisplayLabel}. ${assessment.feedBadgeLabel} | ${assessment.officialStageLabel}. Type: ${(
+          code.caseType ||
+          code.violationType ||
+          'Housing Inspection'
+        ).replace(/_/g, ' ')}.${code.description ? ` ${code.description}` : ''}${
+          code.inspectorNotes ? ` — Notes: ${code.inspectorNotes}` : ''
+        }`,
+        severity,
+        sourceRecordId: code.latestSourceRecordId ?? null,
         createdAt: code.createdAt,
       });
     }

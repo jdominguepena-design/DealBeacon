@@ -35,10 +35,15 @@ export function HotlineReportsCard({
     <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
-        <h3 className="text-sm font-bold text-white flex items-center gap-2">
-          <FileQuestion className="w-4 h-4 text-amber-400" />
-          <span>Omaha 311 Citizen Hotline Reports</span>
-        </h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-sm font-bold text-white flex items-center gap-2">
+            <FileQuestion className="w-4 h-4 text-amber-400" />
+            <span>Omaha 311 Citizen Hotline Reports</span>
+          </h3>
+          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-700/60">
+            Unverified Citizen Input — Not Code Enforcement
+          </span>
+        </div>
         <div className="flex items-center gap-2">
           {hasMore && (
             <span className="text-[11px] text-slate-400">

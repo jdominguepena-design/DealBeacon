@@ -31,7 +31,7 @@
     "test:e2e:dashboard": "tsx tests/e2e/dashboard-acceptance.e2e.ts",
     "test:e2e:hotline-review": "tsx tests/e2e/hotline-review-acceptance.e2e.ts",
     "test:e2e": "tsx tests/e2e/dashboard-acceptance.e2e.ts && tsx tests/e2e/properties-acceptance.e2e.ts && tsx tests/e2e/hotline-review-acceptance.e2e.ts",
-    "test:accela": "tsx src/lib/ingestion/accela-code-enforcement/__tests__/collector.test.ts && tsx src/lib/ingestion/accela-code-enforcement/__tests__/dry-run-safeguards.test.ts && tsx src/lib/ingestion/accela-code-enforcement/__tests__/active-collector.test.ts",
+    "test:accela": "tsx src/lib/ingestion/accela-code-enforcement/__tests__/collector.test.ts && tsx src/lib/ingestion/accela-code-enforcement/__tests__/dry-run-safeguards.test.ts && tsx src/lib/ingestion/accela-code-enforcement/__tests__/active-collector.test.ts && tsx src/lib/ingestion/accela-code-enforcement/__tests__/active-freshness-backfill.test.ts && tsx src/lib/ingestion/accela-code-enforcement/__tests__/active-collector-hardening.test.ts",
     "test:health": "tsx src/lib/ingestion/__tests__/ingestion-health.test.ts",
     "test:hotline": "tsx src/lib/ingestion/omaha-hotline/__tests__/importer.test.ts",
     "test:tax-lien": "tsx src/lib/ingestion/douglas-tax-lien/__tests__/douglas-tax-lien.test.ts",

@@ -26,7 +26,7 @@ export function RealPropertyPreviewFeed({ properties }: RealPropertyPreviewFeedP
           href="/properties"
           className="text-xs font-semibold text-amber-400 hover:text-amber-300 flex items-center gap-1 transition shrink-0"
         >
-          <span>Explore All 2,839</span>
+          <span>Explore All Parcels</span>
           <ArrowRight className="w-3.5 h-3.5" />
         </Link>
       </div>
@@ -56,6 +56,31 @@ export function RealPropertyPreviewFeed({ properties }: RealPropertyPreviewFeedP
                     {prop.propertyType.replace('_', ' ')}
                   </span>
 
+                  {prop.codeEnforcementSummary?.primaryBadge && (
+                    <span
+                      className={`inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded border ${
+                        prop.codeEnforcementSummary.primaryBadge.variant === 'LATEST_ACTIVE_FEED'
+                          ? 'text-rose-300 bg-rose-950/70 border-rose-800/80'
+                          : prop.codeEnforcementSummary.primaryBadge.variant === 'ABSENT_UNCONFIRMED'
+                          ? 'text-amber-300 bg-amber-950/70 border-amber-800/80'
+                          : prop.codeEnforcementSummary.primaryBadge.variant === 'HISTORICAL_UNCONFIRMED'
+                          ? 'text-slate-200 bg-slate-800/90 border-slate-700'
+                          : 'text-slate-400 bg-slate-900 border-slate-800'
+                      }`}
+                      title={prop.codeEnforcementSummary.primaryBadge.tooltip}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          prop.codeEnforcementSummary.primaryBadge.variant === 'LATEST_ACTIVE_FEED'
+                            ? 'bg-rose-400'
+                            : prop.codeEnforcementSummary.primaryBadge.variant === 'ABSENT_UNCONFIRMED'
+                            ? 'bg-amber-400'
+                            : 'bg-slate-400'
+                        }`}
+                      />
+                      {prop.codeEnforcementSummary.primaryBadge.label}
+                    </span>
+                  )}
                   {prop.hasTaxSaleRecord && (
                     <span
                       className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-300 bg-amber-950/70 border border-amber-800/80 px-1.5 py-0.5 rounded"
@@ -68,10 +93,10 @@ export function RealPropertyPreviewFeed({ properties }: RealPropertyPreviewFeedP
                   {prop.hasPropertyConditionComplaint && (
                     <span
                       className="inline-flex items-center gap-1 text-[10px] font-medium text-sky-300 bg-sky-950/70 border border-sky-800/80 px-1.5 py-0.5 rounded"
-                      title="Omaha 311 citizen report concerning property condition. Unverified complaint, not a citation."
+                      title="Unverified Omaha 311 citizen request concerning property condition — NOT an official municipal code violation."
                     >
                       <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0" />
-                      311 Condition Complaint
+                      311 Unverified Complaint
                     </span>
                   )}
                 </div>

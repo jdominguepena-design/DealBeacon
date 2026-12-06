@@ -3,6 +3,7 @@ import Link from 'next/link';
 import {
   listEligibleProperties,
   EligiblePropertyFilterParams,
+  CodeEnforcementFilterMode,
   PaginationMeta,
 } from '@/lib/repositories/property-repository';
 import { PropertyTable } from '@/components/properties/PropertyTable';
@@ -24,6 +25,11 @@ interface PropertiesPageProps {
     hasAuthoritativeAddress?: string;
     hasTaxSaleRecord?: string;
     hasPropertyConditionComplaint?: string;
+    codeEnforcementFilter?: string;
+    hasLatestActiveFeedVacancy?: string;
+    hasLatestActiveFeedDemoOrder?: string;
+    hasHistoricalOnlyVacancy?: string;
+    hasHistoricalOnlyDemoOrder?: string;
   }>;
 }
 
@@ -89,6 +95,36 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
     repositoryFilters.hasPropertyConditionComplaint = false;
   }
 
+  if (
+    params.codeEnforcementFilter === 'LATEST_ACTIVE_FEED' ||
+    params.codeEnforcementFilter === 'ABSENT_FROM_ACTIVE_FEED' ||
+    params.codeEnforcementFilter === 'HISTORICAL_ONLY' ||
+    params.codeEnforcementFilter === 'ANY_CODE_CASE'
+  ) {
+    repositoryFilters.codeEnforcementFilter =
+      params.codeEnforcementFilter as CodeEnforcementFilterMode;
+  }
+
+  if (params.hasLatestActiveFeedVacancy === 'true') {
+    repositoryFilters.hasLatestActiveFeedVacancy = true;
+  } else if (params.hasLatestActiveFeedVacancy === 'false') {
+    repositoryFilters.hasLatestActiveFeedVacancy = false;
+  }
+
+  if (params.hasLatestActiveFeedDemoOrder === 'true') {
+    repositoryFilters.hasLatestActiveFeedDemoOrder = true;
+  } else if (params.hasLatestActiveFeedDemoOrder === 'false') {
+    repositoryFilters.hasLatestActiveFeedDemoOrder = false;
+  }
+
+  if (params.hasHistoricalOnlyVacancy === 'true') {
+    repositoryFilters.hasHistoricalOnlyVacancy = true;
+  }
+
+  if (params.hasHistoricalOnlyDemoOrder === 'true') {
+    repositoryFilters.hasHistoricalOnlyDemoOrder = true;
+  }
+
   let propertiesResult: { properties: any[]; meta: PaginationMeta } | null = null;
   let fetchError: string | null = null;
 
@@ -115,6 +151,11 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
     if (params.absenteeStatus) search.set('absenteeStatus', params.absenteeStatus);
     if (params.hasTaxSaleRecord) search.set('hasTaxSaleRecord', params.hasTaxSaleRecord);
     if (params.hasPropertyConditionComplaint) search.set('hasPropertyConditionComplaint', params.hasPropertyConditionComplaint);
+    if (params.codeEnforcementFilter) search.set('codeEnforcementFilter', params.codeEnforcementFilter);
+    if (params.hasLatestActiveFeedVacancy) search.set('hasLatestActiveFeedVacancy', params.hasLatestActiveFeedVacancy);
+    if (params.hasLatestActiveFeedDemoOrder) search.set('hasLatestActiveFeedDemoOrder', params.hasLatestActiveFeedDemoOrder);
+    if (params.hasHistoricalOnlyVacancy) search.set('hasHistoricalOnlyVacancy', params.hasHistoricalOnlyVacancy);
+    if (params.hasHistoricalOnlyDemoOrder) search.set('hasHistoricalOnlyDemoOrder', params.hasHistoricalOnlyDemoOrder);
     search.set('page', targetPage.toString());
     return `/properties?${search.toString()}`;
   };

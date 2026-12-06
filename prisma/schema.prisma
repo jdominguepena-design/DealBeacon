@@ -69,6 +69,12 @@ enum TaxLienMatchState {
   QUARANTINED_MALFORMED
 }
 
+enum ActiveViolationFeedStatus {
+  PRESENT_IN_ACTIVE_FEED
+  ABSENT_FROM_LATEST_ACTIVE
+  HISTORICAL_BASELINE_ONLY
+}
+
 model User {
   id              String          @id @default(cuid())
   email           String          @unique
@@ -245,6 +251,19 @@ model CodeViolation {
   accelaUrl                  String?        // direct link to Omaha Permits Citizen Access portal
   latestSourceRecordId       String?
   latestSourceRecord         SourceRecord?  @relation(fields: [latestSourceRecordId], references: [id], onDelete: SetNull)
+
+  // Active-Feed Observation & Freshness State (Additive — strictly orthogonal to enforcementStage / confirmed closure)
+  // NOTE: `activeFeedStatus` means membership in the latest successfully imported complete city snapshot,
+  // NOT proof that a case remains active today. Distinguish:
+  //   1. Latest imported snapshot membership (`activeFeedStatus`)
+  //   2. DealBeacon observation timestamps (`firstSeenInActiveFeedAt` / `lastSeenInActiveFeedAt` / `absentFromActiveFeedAt`)
+  //   3. Actual publisher freshness (`lastUpdatedSource` + source-level layer metadata)
+  //   4. Officially confirmed case status/closure (`enforcementStage` / `statusCurrentMapped` / `complianceDate`)
+  activeFeedStatus           ActiveViolationFeedStatus @default(HISTORICAL_BASELINE_ONLY)
+  firstSeenInActiveFeedAt    DateTime?      // First timestamp DealBeacon observed this case in OMAHA_CODE_VIOLATIONS_ACTIVE
+  lastSeenInActiveFeedAt     DateTime?      // Latest timestamp DealBeacon observed this case in OMAHA_CODE_VIOLATIONS_ACTIVE
+  absentFromActiveFeedAt     DateTime?      // First timestamp detected absent after a complete full active snapshot (closure unconfirmed)
+  lastActiveSnapshotRunId    String?        // IngestionRun.id of latest active snapshot run that observed or reconciled this case
   
   createdAt                  DateTime       @default(now())
   updatedAt                  DateTime       @updatedAt
@@ -256,6 +275,9 @@ model CodeViolation {
   @@index([matchStatus])
   @@index([isVacant])
   @@index([hasDemoOrder])
+  @@index([activeFeedStatus])
+  @@index([lastSeenInActiveFeedAt])
+  @@index([lastActiveSnapshotRunId])
   @@map("code_violations")
 }
 

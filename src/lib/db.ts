@@ -12,6 +12,7 @@ import {
 import { buildSyntheticOmahaDataset } from './seeds/omaha-synthetic-dataset';
 import { calculateOpportunityScore } from './scoring/engine';
 import { synthesizePropertyTimeline } from './timeline/builder';
+import { assessCodeViolation } from './code-enforcement/freshness';
 import {
   isInvestorEligible,
   INVESTOR_ELIGIBLE_WHERE,
@@ -199,13 +200,19 @@ export async function getAllProperties(
 
     if (filters.hasCodeViolation) {
       list = list.filter((p) =>
-        p.codeViolations?.some((c) => c.status !== 'RESOLVED' && c.status !== 'CLOSED')
+        p.codeViolations?.some((c) => assessCodeViolation(c).evidenceTier === 'LATEST_ACTIVE_FEED')
       );
     }
 
     if (filters.hasVacancy) {
-      list = list.filter((p) =>
-        p.signals?.some((s) => s.signalType === 'VACANCY_INDICATOR')
+      list = list.filter(
+        (p) =>
+          p.codeViolations?.some(
+            (c) => assessCodeViolation(c).vacancyIndicator === 'LATEST_ACTIVE_FEED_VACANCY'
+          ) ||
+          p.signals?.some(
+            (s) => s.signalType === 'VACANCY_INDICATOR' && s.status !== 'HISTORICAL' && s.status !== 'RESOLVED'
+          )
       );
     }
 
@@ -409,7 +416,7 @@ export async function getDashboardKPIs(userId?: string) {
   const highPriority = all.filter((p) => p.opportunityScore >= 80);
   const taxDelinquent = all.filter((p) => p.taxRecords?.some((t) => t.isDelinquent));
   const openViolations = all.filter((p) =>
-    p.codeViolations?.some((c) => c.status !== 'RESOLVED' && c.status !== 'CLOSED')
+    p.codeViolations?.some((c) => assessCodeViolation(c).evidenceTier === 'LATEST_ACTIVE_FEED')
   );
   const savedCount = store.savedProperties.size;
 

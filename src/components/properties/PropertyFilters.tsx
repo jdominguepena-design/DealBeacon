@@ -2,7 +2,17 @@
 
 import React from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Filter, RotateCcw, Search, Building2, UserCheck, Landmark, FileQuestion } from 'lucide-react';
+import {
+  Filter,
+  RotateCcw,
+  Search,
+  Landmark,
+  FileQuestion,
+  FileWarning,
+  History,
+  Home,
+  AlertOctagon,
+} from 'lucide-react';
 
 interface PropertyFiltersProps {
   currentFilters: {
@@ -16,6 +26,11 @@ interface PropertyFiltersProps {
     hasAuthoritativeAddress?: string;
     hasTaxSaleRecord?: string;
     hasPropertyConditionComplaint?: string;
+    codeEnforcementFilter?: string;
+    hasLatestActiveFeedVacancy?: string;
+    hasLatestActiveFeedDemoOrder?: string;
+    hasHistoricalOnlyVacancy?: string;
+    hasHistoricalOnlyDemoOrder?: string;
   };
 }
 
@@ -99,9 +114,9 @@ export function PropertyFilters({ currentFilters }: PropertyFiltersProps) {
             className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-semibold text-slate-200 focus:outline-none focus:border-amber-500"
           >
             <option value="ALL">All Absentee Classifications</option>
-            <option value="ABSENTEE">Likely absentee — based on mailing records (419)</option>
-            <option value="OWNER_OCCUPIED">Mailing address matches property (1)</option>
-            <option value="UNKNOWN">Unconfirmed / Unknown (2,419)</option>
+            <option value="ABSENTEE">Likely absentee — based on mailing records</option>
+            <option value="OWNER_OCCUPIED">Mailing address matches property</option>
+            <option value="UNKNOWN">Unconfirmed / Unknown</option>
           </select>
 
           <button
@@ -193,7 +208,7 @@ export function PropertyFilters({ currentFilters }: PropertyFiltersProps) {
               </span>
             </button>
 
-            {/* Filter B: 311 Property-Condition Complaint */}
+            {/* Filter B: 311 Property-Condition Complaint (Unverified) */}
             <button
               onClick={() =>
                 updateParam(
@@ -203,33 +218,191 @@ export function PropertyFilters({ currentFilters }: PropertyFiltersProps) {
               }
               className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold border transition ${
                 currentFilters.hasPropertyConditionComplaint === 'true'
-                  ? 'bg-amber-950 text-amber-300 border-amber-600 shadow-sm shadow-amber-950/40'
+                  ? 'bg-sky-950 text-sky-300 border-sky-600 shadow-sm shadow-sky-950/40'
                   : 'bg-slate-950 text-slate-400 border-slate-800 hover:border-slate-700 hover:text-slate-300'
               }`}
             >
-              <FileQuestion className="w-3.5 h-3.5 text-amber-400" />
+              <FileQuestion className="w-3.5 h-3.5 text-sky-400" />
               <span>
                 {currentFilters.hasPropertyConditionComplaint === 'true' ? '✓ ' : '+ '}
-                311 Property-Condition Complaint
+                311 Unverified Complaint
+              </span>
+            </button>
+
+            {/* Filter C: Official Code Enforcement — Latest Active Feed */}
+            <button
+              onClick={() =>
+                updateParam(
+                  'codeEnforcementFilter',
+                  currentFilters.codeEnforcementFilter === 'LATEST_ACTIVE_FEED'
+                    ? null
+                    : 'LATEST_ACTIVE_FEED'
+                )
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold border transition ${
+                currentFilters.codeEnforcementFilter === 'LATEST_ACTIVE_FEED'
+                  ? 'bg-rose-950 text-rose-300 border-rose-600 shadow-sm shadow-rose-950/40'
+                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:border-slate-700 hover:text-slate-300'
+              }`}
+            >
+              <FileWarning className="w-3.5 h-3.5 text-rose-400" />
+              <span>
+                {currentFilters.codeEnforcementFilter === 'LATEST_ACTIVE_FEED' ? '✓ ' : '+ '}
+                Code Case (Latest Active Feed)
+              </span>
+            </button>
+
+            {/* Filter D: Official Code Enforcement — Absent From Latest Active Feed */}
+            <button
+              onClick={() =>
+                updateParam(
+                  'codeEnforcementFilter',
+                  currentFilters.codeEnforcementFilter === 'ABSENT_FROM_ACTIVE_FEED'
+                    ? null
+                    : 'ABSENT_FROM_ACTIVE_FEED'
+                )
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold border transition ${
+                currentFilters.codeEnforcementFilter === 'ABSENT_FROM_ACTIVE_FEED'
+                  ? 'bg-amber-950 text-amber-200 border-amber-600'
+                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:border-slate-700 hover:text-slate-300'
+              }`}
+            >
+              <History className="w-3.5 h-3.5 text-amber-400" />
+              <span>
+                {currentFilters.codeEnforcementFilter === 'ABSENT_FROM_ACTIVE_FEED' ? '✓ ' : '+ '}
+                Absent From Active Feed
+              </span>
+            </button>
+
+            {/* Filter E: Official Code Enforcement — Historical 2024 Extract Only */}
+            <button
+              onClick={() =>
+                updateParam(
+                  'codeEnforcementFilter',
+                  currentFilters.codeEnforcementFilter === 'HISTORICAL_ONLY'
+                    ? null
+                    : 'HISTORICAL_ONLY'
+                )
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold border transition ${
+                currentFilters.codeEnforcementFilter === 'HISTORICAL_ONLY'
+                  ? 'bg-slate-800 text-amber-200 border-amber-600/60'
+                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:border-slate-700 hover:text-slate-300'
+              }`}
+            >
+              <History className="w-3.5 h-3.5 text-slate-400" />
+              <span>
+                {currentFilters.codeEnforcementFilter === 'HISTORICAL_ONLY' ? '✓ ' : '+ '}
+                Historical Code Only (2024)
+              </span>
+            </button>
+
+            {/* Filter F: Active-Feed Vacancy Flag (strictly excludes historical-only vacancy) */}
+            <button
+              onClick={() =>
+                updateParam(
+                  'hasLatestActiveFeedVacancy',
+                  currentFilters.hasLatestActiveFeedVacancy === 'true' ? null : 'true'
+                )
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold border transition ${
+                currentFilters.hasLatestActiveFeedVacancy === 'true'
+                  ? 'bg-amber-950 text-amber-300 border-amber-600'
+                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:border-slate-700 hover:text-slate-300'
+              }`}
+            >
+              <Home className="w-3.5 h-3.5 text-amber-400" />
+              <span>
+                {currentFilters.hasLatestActiveFeedVacancy === 'true' ? '✓ ' : '+ '}
+                Vacancy Flag (Active Feed)
+              </span>
+            </button>
+
+            {/* Filter G: Active-Feed Demolition Order (strictly excludes historical-only demo orders) */}
+            <button
+              onClick={() =>
+                updateParam(
+                  'hasLatestActiveFeedDemoOrder',
+                  currentFilters.hasLatestActiveFeedDemoOrder === 'true' ? null : 'true'
+                )
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold border transition ${
+                currentFilters.hasLatestActiveFeedDemoOrder === 'true'
+                  ? 'bg-rose-950 text-rose-200 border-rose-500'
+                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:border-slate-700 hover:text-slate-300'
+              }`}
+            >
+              <AlertOctagon className="w-3.5 h-3.5 text-rose-400" />
+              <span>
+                {currentFilters.hasLatestActiveFeedDemoOrder === 'true' ? '✓ ' : '+ '}
+                Demo Order (Active Feed)
+              </span>
+            </button>
+
+            {/* Filter H: Historical-Only Vacancy Evidence (2024 extract only) */}
+            <button
+              onClick={() =>
+                updateParam(
+                  'hasHistoricalOnlyVacancy',
+                  currentFilters.hasHistoricalOnlyVacancy === 'true' ? null : 'true'
+                )
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold border transition ${
+                currentFilters.hasHistoricalOnlyVacancy === 'true'
+                  ? 'bg-slate-800 text-slate-100 border-slate-500'
+                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:border-slate-700 hover:text-slate-300'
+              }`}
+            >
+              <Home className="w-3.5 h-3.5 text-slate-400" />
+              <span>
+                {currentFilters.hasHistoricalOnlyVacancy === 'true' ? '✓ ' : '+ '}
+                Historical Vacancy (2024 Only)
+              </span>
+            </button>
+
+            {/* Filter I: Historical-Only Demolition Order Evidence (2024 extract only) */}
+            <button
+              onClick={() =>
+                updateParam(
+                  'hasHistoricalOnlyDemoOrder',
+                  currentFilters.hasHistoricalOnlyDemoOrder === 'true' ? null : 'true'
+                )
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold border transition ${
+                currentFilters.hasHistoricalOnlyDemoOrder === 'true'
+                  ? 'bg-slate-800 text-slate-100 border-slate-500'
+                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:border-slate-700 hover:text-slate-300'
+              }`}
+            >
+              <AlertOctagon className="w-3.5 h-3.5 text-slate-400" />
+              <span>
+                {currentFilters.hasHistoricalOnlyDemoOrder === 'true' ? '✓ ' : '+ '}
+                Historical Demo Order (2024 Only)
               </span>
             </button>
           </div>
 
           {/* Active Filter Clear Helper */}
           {(currentFilters.hasTaxSaleRecord === 'true' ||
-            currentFilters.hasPropertyConditionComplaint === 'true') && (
+            currentFilters.hasPropertyConditionComplaint === 'true' ||
+            Boolean(currentFilters.codeEnforcementFilter) ||
+            currentFilters.hasLatestActiveFeedVacancy === 'true' ||
+            currentFilters.hasLatestActiveFeedDemoOrder === 'true' ||
+            currentFilters.hasHistoricalOnlyVacancy === 'true' ||
+            currentFilters.hasHistoricalOnlyDemoOrder === 'true') && (
             <div className="flex items-center gap-2 text-[11px] text-amber-400">
-              <span className="font-semibold">
-                {currentFilters.hasTaxSaleRecord === 'true' &&
-                currentFilters.hasPropertyConditionComplaint === 'true'
-                  ? 'AND Logic: Matches both signals'
-                  : 'Single signal filter active'}
-              </span>
+              <span className="font-semibold">Signal filter(s) active (AND logic)</span>
               <button
                 onClick={() => {
                   const params = new URLSearchParams(searchParams.toString());
                   params.delete('hasTaxSaleRecord');
                   params.delete('hasPropertyConditionComplaint');
+                  params.delete('codeEnforcementFilter');
+                  params.delete('hasLatestActiveFeedVacancy');
+                  params.delete('hasLatestActiveFeedDemoOrder');
+                  params.delete('hasHistoricalOnlyVacancy');
+                  params.delete('hasHistoricalOnlyDemoOrder');
                   params.delete('page');
                   router.push(`/properties?${params.toString()}`);
                 }}
@@ -242,12 +415,21 @@ export function PropertyFilters({ currentFilters }: PropertyFiltersProps) {
         </div>
 
         {/* Short Explanatory Notices */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] text-slate-500 pt-1">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] text-slate-500 pt-1">
           <div>
-            <strong className="text-slate-400">Tax-Sale Snapshot:</strong> Sourced from Douglas County Treasurer annual tax-sale roll. Does not prove current unpaid balance or active foreclosure.
+            <strong className="text-slate-400">Official Code Enforcement:</strong> Separates cases
+            in Omaha&apos;s latest imported active snapshot (not verified today) from static 2024
+            historical-only records. Active-feed vacancy and demo filters exclude historical-only flags.
           </div>
           <div>
-            <strong className="text-slate-400">311 Condition Complaint:</strong> Omaha citizen request classified as potential physical condition (litter, weeds, exterior). Does not prove official housing violation or owner responsibility. Context-only (animal control) and disputed civic reports are strictly excluded.
+            <strong className="text-slate-400">311 Unverified Complaint:</strong> Citizen request
+            classified as potential physical condition — NOT an official municipal code violation.
+            Context-only and disputed civic reports are excluded.
+          </div>
+          <div>
+            <strong className="text-slate-400">Tax-Sale Snapshot:</strong> Sourced from Douglas
+            County Treasurer annual tax-sale roll. Does not prove current unpaid balance or active
+            foreclosure.
           </div>
         </div>
       </div>

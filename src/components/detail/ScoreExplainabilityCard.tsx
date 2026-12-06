@@ -63,12 +63,36 @@ export function ScoreExplainabilityCard({
                     +{factor.points}
                   </span>
                   <div>
-                    <div className="text-sm font-semibold text-white">
-                      {factor.label}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="text-sm font-semibold text-white">
+                        {factor.label}
+                      </div>
+                      {factor.sameCaseCapApplied && (
+                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-700/60">
+                          Same-Case Cap{factor.uncappedPoints ? ` (+${factor.points} vs +${factor.uncappedPoints})` : ''}
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-slate-400 mt-0.5">
                       {factor.description}
                     </div>
+                    {(factor.caseNumber || factor.sourceName || factor.eventDate || factor.observedAt) && (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-[10px] text-slate-500 font-mono">
+                        {factor.caseNumber && <span>Case: {factor.caseNumber}</span>}
+                        {factor.sourceName && <span>Source: {factor.sourceName}</span>}
+                        {factor.provenanceTier && <span>Tier: {factor.provenanceTier}</span>}
+                        {factor.eventDate && (
+                          <span>
+                            Event Date: {new Date(factor.eventDate).toLocaleDateString('en-US')}
+                          </span>
+                        )}
+                        {factor.observedAt && (
+                          <span>
+                            Observed: {new Date(factor.observedAt).toLocaleDateString('en-US')}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 

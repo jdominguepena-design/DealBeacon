@@ -33,7 +33,20 @@ export interface ScoreFactor {
   description: string;
   signalId?: string;
   sourceRecordId?: string;
+  caseNumber?: string;
+  sourceName?: string;
+  provenanceTier?:
+    | 'LATEST_ACTIVE_FEED'
+    | 'ABSENT_FROM_LATEST_ACTIVE'
+    | 'HISTORICAL_BASELINE_ONLY'
+    | 'OFFICIALLY_CLOSED'
+    | 'DERIVED_SIGNAL'
+    | 'COUNTY_RECORD';
   eventDate?: string;
+  observedAt?: string;
+  publisherFreshness?: 'CURRENT' | 'STALE' | 'HISTORICAL_EXTRACT' | 'UNKNOWN';
+  sameCaseCapApplied?: boolean;
+  uncappedPoints?: number;
 }
 
 export interface UserDTO {
@@ -84,6 +97,25 @@ export type EnforcementStage =
   | 'CLOSED_HISTORICAL'
   | 'UNKNOWN_STAGE';
 
+export type ActiveViolationFeedStatus =
+  | 'PRESENT_IN_ACTIVE_FEED'
+  | 'ABSENT_FROM_LATEST_ACTIVE'
+  | 'HISTORICAL_BASELINE_ONLY';
+
+export type PublisherFreshnessState =
+  | 'CURRENT'
+  | 'STALE'
+  | 'HISTORICAL_EXTRACT'
+  | 'UNKNOWN';
+
+export interface CodeEnforcementPublisherContext {
+  sourceName: string;
+  latestRunId: string | null;
+  lastObservedAt: string | null;
+  upstreamLayerLastEditAt: string | null;
+  upstreamMaxCaseUpdatedAt: string | null;
+}
+
 export interface CodeViolationDTO {
   id: string;
   propertyId: string | null;
@@ -122,6 +154,14 @@ export interface CodeViolationDTO {
   originalState?: string | null;
   originalZip?: string | null;
   accelaUrl?: string | null;
+  latestSourceRecordId?: string | null;
+
+  // Active-feed observation and freshness state (orthogonal to official enforcementStage)
+  activeFeedStatus?: ActiveViolationFeedStatus;
+  firstSeenInActiveFeedAt?: string | null;
+  lastSeenInActiveFeedAt?: string | null;
+  absentFromActiveFeedAt?: string | null;
+  lastActiveSnapshotRunId?: string | null;
 }
 
 export interface SignalDTO {

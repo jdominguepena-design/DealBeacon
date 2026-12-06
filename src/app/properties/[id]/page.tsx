@@ -304,7 +304,10 @@ export default async function PropertyDetailPage({ params }: PropertyDetailPageP
 
       {/* Public Records Intelligence: Code Violations, Hotline Reports & Delinquent Tax Liens */}
       <div className="space-y-6">
-        <CodeViolationsCard violations={property.codeViolations} />
+        <CodeViolationsCard
+          violations={property.codeViolations}
+          publisherContext={property.codeEnforcementPublisherContext}
+        />
         <HotlineReportsCard hotlineReports={property.hotlineReports} />
         <TaxLiensCard taxLiens={property.taxLiens} />
       </div>

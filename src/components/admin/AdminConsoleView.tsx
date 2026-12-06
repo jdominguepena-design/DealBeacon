@@ -253,20 +253,28 @@ export function AdminConsoleView({
             </div>
             <ul className="space-y-1.5 text-slate-400 text-[11px] pt-1">
               <li className="flex justify-between">
-                <span>Structural / Condemnation</span>
-                <span className="text-emerald-400 font-bold">+{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_VIOLATION_STRUCTURAL.points}</span>
+                <span>Severe / Demo (Active Feed: Fresh / Stale)</span>
+                <span className="text-emerald-400 font-bold">
+                  +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_ACTIVE_FEED_SEVERE.points} / +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_ACTIVE_FEED_SEVERE_STALE.points}
+                </span>
               </li>
               <li className="flex justify-between">
-                <span>Exterior Maintenance Citation</span>
-                <span className="text-emerald-400 font-bold">+{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_VIOLATION_EXTERIOR.points}</span>
+                <span>Confirmed Code Case (Active Feed: Fresh / Stale)</span>
+                <span className="text-emerald-400 font-bold">
+                  +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_ACTIVE_FEED_CONFIRMED.points} / +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_ACTIVE_FEED_CONFIRMED_STALE.points}
+                </span>
               </li>
               <li className="flex justify-between">
-                <span>Repeat Code Citations (2+)</span>
-                <span className="text-emerald-400 font-bold">+{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_VIOLATION_REPEAT.points}</span>
+                <span>Historical Baseline Only (Severe / Open / Pending)</span>
+                <span className="text-slate-300 font-bold">
+                  +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_HISTORICAL_UNCONFIRMED_SEVERE.points} / +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_HISTORICAL_UNCONFIRMED_STANDARD.points} / +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_HISTORICAL_UNCONFIRMED_PENDING.points}
+                </span>
               </li>
               <li className="flex justify-between">
-                <span>Vacancy / Board-Up Indicator</span>
-                <span className="text-emerald-400 font-bold">+{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.VACANCY_INDICATOR.points}</span>
+                <span>Vacancy Flag (Active Fresh / Stale / Same-Case Cap)</span>
+                <span className="text-emerald-400 font-bold">
+                  +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.VACANCY_LATEST_ACTIVE_FEED.points} / +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.VACANCY_LATEST_ACTIVE_FEED_STALE.points} / +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.VACANCY_SAME_CASE_CAPPED_STALE.points}
+                </span>
               </li>
             </ul>
           </div>

@@ -1,4 +1,5 @@
-import { prisma } from '../src/lib/db';
+import { PrismaClient } from '@prisma/client';
+import { prisma as defaultPrisma } from '../src/lib/db';
 import { verifyNeonDevEndpoints } from '../src/lib/neon-preflight';
 
 const AUTHORIZED_NEON_DEV_ENDPOINT = 'ep-restless-bonus-b4xv9ig1';
@@ -116,19 +117,28 @@ export function evaluateUpstreamFreshness(params: {
   return { daysSinceUpstreamUpdate, upstreamDataFreshness, upstreamStatusMessage };
 }
 
-export async function checkIngestionHealth(options: { skipPreflight?: boolean } = {}): Promise<{
+export async function checkIngestionHealth(options: {
+  skipPreflight?: boolean;
+  prismaClient?: PrismaClient;
+  now?: number;
+  quiet?: boolean;
+} = {}): Promise<{
   allHealthy: boolean;
   sources: SourceHealthMetrics[];
 }> {
+  const db = options.prismaClient ?? defaultPrisma;
+
   if (!options.skipPreflight) {
     verifyNeonDevEndpoints({
       expectedEndpointId: process.env.NEON_DEV_ENDPOINT_ID || AUTHORIZED_NEON_DEV_ENDPOINT,
     });
   }
 
-  console.log('===================================================================================================================');
-  console.log('  DEALBEACON CLOUD INGESTION HEALTH, FRESHNESS & CADENCE MONITOR                                                   ');
-  console.log('===================================================================================================================\n');
+  if (!options.quiet) {
+    console.log('===================================================================================================================');
+    console.log('  DEALBEACON CLOUD INGESTION HEALTH, FRESHNESS & CADENCE MONITOR                                                   ');
+    console.log('===================================================================================================================\n');
+  }
 
   const sourcesToCheck = [
     'OMAHA_CODE_VIOLATIONS_ACTIVE',
@@ -138,7 +148,7 @@ export async function checkIngestionHealth(options: { skipPreflight?: boolean } 
     'DOUGLAS_COUNTY_ASSESSOR',
   ];
 
-  const now = Date.now();
+  const now = options.now ?? Date.now();
   const results: SourceHealthMetrics[] = [];
   let allHealthy = true;
 
@@ -155,11 +165,11 @@ export async function checkIngestionHealth(options: { skipPreflight?: boolean } 
     if (source === 'OMAHA_CODE_VIOLATIONS_ACTIVE') {
       displayName = 'Active Code Violations';
       cadenceRecommendation = 'Daily Full Sync / In-Place State Reconciliation (24-48h threshold)';
-      totalSourceRecords = await prisma.sourceRecord.count({ where: { sourceName: source } });
+      totalSourceRecords = await db.sourceRecord.count({ where: { sourceName: source } });
 
       // In-place SourceRecord updates reflect current active cases; not immutable historical snapshots.
       // Represents all 1,175 active cases, including the 245 cases whose CodeViolation.sourceName remains historical
-      const activeViolations = await prisma.codeViolation.findMany({
+      const activeViolations = await db.codeViolation.findMany({
         where: {
           latestSourceRecord: { sourceName: source },
         },
@@ -184,19 +194,19 @@ export async function checkIngestionHealth(options: { skipPreflight?: boolean } 
     } else if (source === 'OMAHA_ACCELA_CODE_ENFORCEMENT') {
       displayName = 'Historical Accela (2024)';
       cadenceRecommendation = 'Static Baseline (No recurring polling required)';
-      totalSourceRecords = await prisma.sourceRecord.count({ where: { sourceName: source } });
-      totalDomainRecords = await (prisma as any).codeViolation.count({ where: { sourceName: source } });
+      totalSourceRecords = await db.sourceRecord.count({ where: { sourceName: source } });
+      totalDomainRecords = await (db as any).codeViolation.count({ where: { sourceName: source } });
 
-      const linked = await (prisma as any).codeViolation.count({
+      const linked = await (db as any).codeViolation.count({
         where: { sourceName: source, propertyId: { not: null } },
       });
-      const unmatched = await (prisma as any).codeViolation.count({
+      const unmatched = await (db as any).codeViolation.count({
         where: { sourceName: source, propertyId: null },
       });
       linkedCount = linked;
       unmatchedCount = unmatched;
 
-      const maxUpdated = await (prisma as any).codeViolation.aggregate({
+      const maxUpdated = await (db as any).codeViolation.aggregate({
         where: { sourceName: source },
         _max: { lastUpdatedSource: true },
       });
@@ -204,50 +214,50 @@ export async function checkIngestionHealth(options: { skipPreflight?: boolean } 
     } else if (source === 'OMAHA_HOTLINE') {
       displayName = "Mayor's Hotline (Complaints)";
       cadenceRecommendation = 'Weekly Incremental Sync (168h threshold)';
-      totalSourceRecords = await prisma.sourceRecord.count({ where: { sourceName: source } });
-      totalDomainRecords = await prisma.hotlineReport.count();
+      totalSourceRecords = await db.sourceRecord.count({ where: { sourceName: source } });
+      totalDomainRecords = await db.hotlineReport.count();
 
-      linkedCount = await prisma.hotlineReport.count({ where: { propertyId: { not: null } } });
-      unmatchedCount = await prisma.hotlineReport.count({ where: { propertyId: null } });
+      linkedCount = await db.hotlineReport.count({ where: { propertyId: { not: null } } });
+      unmatchedCount = await db.hotlineReport.count({ where: { propertyId: null } });
 
-      const maxReport = await prisma.hotlineReport.aggregate({
+      const maxReport = await db.hotlineReport.aggregate({
         _max: { sourceEditedAt: true, sourceCreatedAt: true },
       });
       latestUpstreamUpdateAt = maxReport._max?.sourceEditedAt || maxReport._max?.sourceCreatedAt || null;
     } else if (source === 'DOUGLAS_COUNTY_TAX_LIEN') {
       displayName = 'Tax Delinquencies & Liens';
       cadenceRecommendation = 'Monthly Ingestion (720h / 30-day threshold)';
-      totalSourceRecords = await prisma.sourceRecord.count({ where: { sourceName: source } });
-      totalDomainRecords = await prisma.taxLienRecord.count();
+      totalSourceRecords = await db.sourceRecord.count({ where: { sourceName: source } });
+      totalDomainRecords = await db.taxLienRecord.count();
 
-      linkedCount = await prisma.taxLienRecord.count({ where: { propertyId: { not: null } } });
-      unmatchedCount = await prisma.taxLienRecord.count({ where: { propertyId: null } });
+      linkedCount = await db.taxLienRecord.count({ where: { propertyId: { not: null } } });
+      unmatchedCount = await db.taxLienRecord.count({ where: { propertyId: null } });
 
-      const maxTax = await prisma.taxLienRecord.aggregate({
+      const maxTax = await db.taxLienRecord.aggregate({
         _max: { lastObservedAt: true },
       });
       latestUpstreamUpdateAt = maxTax._max?.lastObservedAt || null;
     } else if (source === 'DOUGLAS_COUNTY_ASSESSOR') {
       displayName = 'County Assessor Parcels';
       cadenceRecommendation = 'Monthly Refresh (720h / 30-day threshold)';
-      totalSourceRecords = await prisma.sourceRecord.count({ where: { sourceName: source } });
-      totalDomainRecords = await prisma.property.count();
+      totalSourceRecords = await db.sourceRecord.count({ where: { sourceName: source } });
+      totalDomainRecords = await db.property.count();
       linkedCount = totalDomainRecords; // All Property records are canonical
       unmatchedCount = 0;
 
-      const maxProp = await prisma.property.aggregate({
+      const maxProp = await db.property.aggregate({
         _max: { updatedAt: true },
       });
       latestUpstreamUpdateAt = maxProp._max?.updatedAt || null;
     }
 
     // 2. IngestionRun Lifecycle Metrics
-    const latestRun = await prisma.ingestionRun.findFirst({
+    const latestRun = await db.ingestionRun.findFirst({
       where: { sourceName: source },
       orderBy: { startedAt: 'desc' },
     });
 
-    const lastSuccessRun = await prisma.ingestionRun.findFirst({
+    const lastSuccessRun = await db.ingestionRun.findFirst({
       where: { sourceName: source, status: 'SUCCESS' },
       orderBy: { completedAt: 'desc' },
     });
@@ -292,19 +302,21 @@ export async function checkIngestionHealth(options: { skipPreflight?: boolean } 
   }
 
   // Formatted Console Reporting Table
-  console.table(
-    results.map((r) => ({
-      Source: r.displayName,
-      'Source Records': r.totalSourceRecords,
-      'Domain Records': r.totalDomainRecords,
-      Linked: r.linkedCount,
-      Unmatched: r.unmatchedCount,
-      'Pipeline Sync': r.hoursSinceLastSuccess !== null ? `${r.hoursSinceLastSuccess}h ago` : 'N/A',
-      'Pipeline Health': r.alert,
-      'Publisher Date': r.latestUpstreamUpdateAt ? r.latestUpstreamUpdateAt.split('T')[0] : 'N/A',
-      'Publisher Freshness': r.upstreamStatusMessage,
-    }))
-  );
+  if (!options.quiet) {
+    console.table(
+      results.map((r) => ({
+        Source: r.displayName,
+        'Source Records': r.totalSourceRecords,
+        'Domain Records': r.totalDomainRecords,
+        Linked: r.linkedCount,
+        Unmatched: r.unmatchedCount,
+        'Pipeline Sync': r.hoursSinceLastSuccess !== null ? `${r.hoursSinceLastSuccess}h ago` : 'N/A',
+        'Pipeline Health': r.alert,
+        'Publisher Date': r.latestUpstreamUpdateAt ? r.latestUpstreamUpdateAt.split('T')[0] : 'N/A',
+        'Publisher Freshness': r.upstreamStatusMessage,
+      }))
+    );
+  }
 
   return { allHealthy, sources: results };
 }
@@ -322,5 +334,5 @@ if (require.main === module) {
       console.error('Fatal health check error:', err);
       process.exit(1);
     })
-    .finally(() => prisma.$disconnect());
+    .finally(() => defaultPrisma.$disconnect());
 }
