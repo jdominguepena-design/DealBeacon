@@ -3,6 +3,7 @@ import './globals.css';
 import { Navbar } from '@/components/layout/Navbar';
 import { DemoBanner } from '@/components/layout/DemoBanner';
 import { getCurrentUser } from '@/lib/auth';
+import { shouldShowDevRoleSwitcher } from '@/lib/ui-helpers';
 
 export const metadata: Metadata = {
   title: 'DealBeacon | Omaha Off-Market Real Estate Intelligence',
@@ -16,12 +17,17 @@ export default async function RootLayout({
   children: React.ReactNode;
 }) {
   const currentUser = await getCurrentUser();
+  const showRoleSwitcher = shouldShowDevRoleSwitcher(process.env.NODE_ENV);
 
   return (
     <html lang="en" className="dark">
       <body className="bg-slate-950 text-slate-100 min-h-screen flex flex-col antialiased">
         <DemoBanner />
-        <Navbar currentRole={currentUser.role} userName={currentUser.name || 'Investor'} />
+        <Navbar
+          currentRole={currentUser.role}
+          userName={currentUser.name || 'Investor'}
+          showRoleSwitcher={showRoleSwitcher}
+        />
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
           {children}
         </main>

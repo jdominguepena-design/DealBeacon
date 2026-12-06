@@ -7,15 +7,23 @@ import {
   assessCodeViolation,
   summarizePropertyCodeEnforcement,
   isCodeViolationOfficiallyClosed,
+  resolveActiveFeedPublisherDates,
+  formatShortDate,
 } from '../freshness';
 import { calculateOpportunityScore } from '@/lib/scoring/engine';
 import { synthesizePropertyTimeline } from '@/lib/timeline/builder';
 import {
   buildCodeEnforcementPrismaConditions,
   buildPrismaWhere,
+  formatPropertyTypeLabel,
   mapCodeViolations,
   mapHotlineReports,
 } from '@/lib/repositories/property-repository';
+import {
+  normalizeSearchQuery,
+  SEARCH_DEBOUNCE_MS,
+  shouldShowDevRoleSwitcher,
+} from '@/lib/ui-helpers';
 
 const REF_DATE = new Date('2026-12-04T06:00:00.000Z');
 
@@ -938,8 +946,162 @@ function runStage17nTests() {
     console.log('✔ PASS 18: Multiple active cases and extreme stacked inputs strictly respect category caps and 0-100 bounds');
   }
 
+  // TEST 19: Missing official case opening dates never substitute DB createdAt or legacy fallback violationDate (reproduces CIT-22-00006)
+  {
+    const rawCitationWithoutOpenDate = {
+      id: 'cv-cit-22',
+      propertyId: 'prop-2911',
+      caseNumber: 'CIT-22-00006',
+      sourceName: 'OMAHA_ACCELA_CODE_ENFORCEMENT',
+      enforcementStage: 'ACTIVE_LEGAL_CITATION',
+      statusCurrent: 'Issued',
+      statusCurrentMapped: 'Citation Issued',
+      status: 'OPEN',
+      severity: 'MEDIUM',
+      violationType: 'HOUSING_CODE_INSPECTION',
+      description: 'Issued',
+      inspectorNotes: null,
+      isVacant: false,
+      hasDemoOrder: false,
+      // Reproduces exact real DEV row where legacy importer populated violationDate = new Date() (~createdAt) while openedDate is null
+      violationDate: new Date('2026-10-14T01:53:59.996Z'),
+      openedDate: null,
+      initialInspectionDate: null,
+      lastUpdatedSource: new Date('2022-09-14T05:00:00.000Z'),
+      activeFeedStatus: 'HISTORICAL_BASELINE_ONLY',
+      createdAt: new Date('2026-10-14T01:53:59.996Z'),
+    };
+
+    const mapped = mapCodeViolations([rawCitationWithoutOpenDate]);
+    assert.equal(mapped[0].openedDate, null, 'openedDate must remain null when missing upstream');
+    assert.equal(
+      mapped[0].violationDate,
+      null,
+      'violationDate must remain null instead of falling back to DB createdAt (Oct 14, 2026)'
+    );
+
+    const timeline = synthesizePropertyTimeline({
+      propertyId: 'prop-2911',
+      codeViolations: mapped,
+      referenceDate: REF_DATE,
+    });
+    assert.equal(
+      timeline[0].eventDate,
+      '2022-09-14T05:00:00.000Z',
+      'Timeline must use official lastUpdatedSource (2022) rather than DB createdAt (2026)'
+    );
+    console.log('✔ PASS 19: Missing official opening dates remain null (never createdAt) and preserve historical citation dates');
+  }
+
+  // TEST 20: Case summary category counts always reconcile exactly to totalCases (including UNKNOWN_STAGE)
+  {
+    const mixedWithUnknown = [
+      makeViolation({
+        id: 'c1',
+        caseNumber: 'CIT-22-00006',
+        enforcementStage: 'ACTIVE_LEGAL_CITATION',
+        activeFeedStatus: 'HISTORICAL_BASELINE_ONLY',
+      }),
+      makeViolation({
+        id: 'c2',
+        caseNumber: 'CASE-20-00716',
+        enforcementStage: 'UNKNOWN_STAGE',
+        statusCurrent: 'Citation Issued',
+        statusCurrentMapped: 'Other',
+        status: 'Other',
+        activeFeedStatus: 'HISTORICAL_BASELINE_ONLY',
+        hasDemoOrder: true,
+      }),
+      makeViolation({
+        id: 'c3',
+        caseNumber: 'CASE-20-00660',
+        enforcementStage: 'CLOSED_HISTORICAL',
+        statusCurrentMapped: 'Closed',
+        status: 'Closed',
+        activeFeedStatus: 'HISTORICAL_BASELINE_ONLY',
+      }),
+    ];
+
+    const summary = summarizePropertyCodeEnforcement(mixedWithUnknown, { referenceDate: REF_DATE });
+    assert.equal(summary.totalCases, 3);
+    assert.equal(summary.historicalUnconfirmedStageCount, 1);
+    assert.equal(summary.officiallyClosedCount, 1);
+    assert.equal(summary.otherHistoricalCount, 1, 'UNKNOWN_STAGE case must be counted in otherHistoricalCount');
+    assert.equal(
+      summary.inLatestActiveFeedCount +
+        summary.absentFromLatestActiveCount +
+        summary.historicalUnconfirmedStageCount +
+        summary.officiallyClosedCount +
+        summary.otherHistoricalCount,
+      summary.totalCases,
+      'All summary category pills must reconcile exactly to totalCases'
+    );
+    console.log('✔ PASS 20: CodeViolationsCard summary counts reconcile exactly to totalCases including UNKNOWN_STAGE');
+  }
+
+  // TEST 21: Standardized publisher-date precedence distinguishes layer edit vs max case update consistently
+  {
+    const resolved = resolveActiveFeedPublisherDates(STALE_PUBLISHER_CTX);
+    assert.equal(resolved.publisherLayerLastEditAt, '2026-07-28T02:44:16.759Z');
+    assert.equal(resolved.publisherMaxCaseUpdatedAt, '2026-07-27T15:45:48.000Z');
+    assert.equal(
+      resolved.canonicalPublisherTimestamp,
+      '2026-07-28T02:44:16.759Z',
+      'Canonical freshness timestamp must consistently prioritize layer edit date'
+    );
+
+    const activeCase = makeViolation({
+      caseNumber: 'CASE-24-01653',
+      sourceName: 'OMAHA_CODE_VIOLATIONS_ACTIVE',
+      enforcementStage: 'ACTIVE_CONFIRMED_VIOLATION',
+      activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
+      lastUpdatedSource: '2026-04-30T19:43:42.000Z',
+    });
+    const assessment = assessCodeViolation(activeCase, {
+      publisherContext: STALE_PUBLISHER_CTX,
+      referenceDate: REF_DATE,
+    });
+    const summary = summarizePropertyCodeEnforcement([activeCase], {
+      publisherContext: STALE_PUBLISHER_CTX,
+      referenceDate: REF_DATE,
+    });
+    assert.equal(assessment.publisherTimestamp, summary.latestPublisherUpdateAt);
+    assert.equal(assessment.publisherTimestamp, resolved.canonicalPublisherTimestamp);
+    assert.equal(formatShortDate(assessment.publisherLayerLastEditAt), 'Jul 28, 2026');
+    assert.equal(formatShortDate(assessment.publisherMaxCaseUpdatedAt), 'Jul 27, 2026');
+    console.log('✔ PASS 21: Publisher-date precedence is identical across freshness engine, banners, and case cards');
+  }
+
+  // TEST 22: Search query normalization, debounce interval, and property-type label normalization
+  {
+    assert.ok(
+      SEARCH_DEBOUNCE_MS >= 350 && SEARCH_DEBOUNCE_MS <= 400,
+      `Search debounce (${SEARCH_DEBOUNCE_MS}ms) must be within 350-400ms`
+    );
+    assert.equal(normalizeSearchQuery('  13811 L ST  '), '13811 L ST');
+    assert.equal(normalizeSearchQuery('0117360001'), '0117360001');
+    assert.equal(normalizeSearchQuery('   '), null);
+    assert.equal(normalizeSearchQuery(undefined), null);
+
+    assert.equal(formatPropertyTypeLabel('TOWNHOUSE'), 'Townhouse');
+    assert.equal(formatPropertyTypeLabel('DUPLEX'), 'Duplex');
+    assert.equal(formatPropertyTypeLabel('OTHER'), 'Other');
+    assert.equal(formatPropertyTypeLabel('MULTI_FAMILY'), 'Multi-Family');
+    assert.equal(formatPropertyTypeLabel('RESIDENTIAL'), 'Residential');
+    console.log('✔ PASS 22: Search normalization, debounce bounds, and property-type label formatting verified');
+  }
+
+  // TEST 23: Production role-switcher visibility fails closed outside local development
+  {
+    assert.equal(shouldShowDevRoleSwitcher('production'), false, 'Role switcher MUST be hidden in production');
+    assert.equal(shouldShowDevRoleSwitcher('test'), false, 'Role switcher MUST be hidden in test');
+    assert.equal(shouldShowDevRoleSwitcher(undefined), false, 'Role switcher MUST fail closed when NODE_ENV undefined');
+    assert.equal(shouldShowDevRoleSwitcher('development'), true, 'Role switcher allowed only in local development');
+    console.log('✔ PASS 23: Dev-only role switcher fails closed in production and non-development environments');
+  }
+
   console.log('\n========================================================================');
-  console.log('  ALL 18 STAGE 17N / 17N.2 PROPERTY INTELLIGENCE TESTS PASSED!          ');
+  console.log('  ALL 23 STAGE 17N / 17R PROPERTY INTELLIGENCE TESTS PASSED!            ');
   console.log('========================================================================\n');
 }
 

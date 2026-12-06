@@ -120,7 +120,7 @@ export interface CodeViolationDTO {
   id: string;
   propertyId: string | null;
   caseNumber: string;
-  violationDate: string;
+  violationDate: string | null;
   violationType: string;
   severity: SignalSeverity;
   status: string;

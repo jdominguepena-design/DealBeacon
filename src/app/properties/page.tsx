@@ -222,7 +222,12 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
       )}
 
       {/* Property Table */}
-      {!fetchError && <PropertyTable properties={properties} />}
+      {!fetchError && (
+        <PropertyTable
+          properties={properties}
+          activeCodeEnforcementFilter={params.codeEnforcementFilter}
+        />
+      )}
 
       {/* Pagination Controls */}
       {!fetchError && meta.totalPages > 1 && (

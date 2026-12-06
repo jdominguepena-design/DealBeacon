@@ -5,6 +5,7 @@ import {
   assessCodeViolation,
   CodeViolationEvidenceTier,
   formatShortDate,
+  resolveActiveFeedPublisherDates,
   summarizePropertyCodeEnforcement,
 } from '@/lib/code-enforcement/freshness';
 import {
@@ -57,11 +58,13 @@ export function CodeViolationsCard({
       return dateB - dateA;
     });
 
-  const activeFeedPubDate = formatShortDate(
-    publisherContext?.upstreamMaxCaseUpdatedAt ||
-      publisherContext?.upstreamLayerLastEditAt ||
-      summary.latestPublisherUpdateAt
+  const resolvedPubDates = resolveActiveFeedPublisherDates(
+    publisherContext,
+    summary.latestPublisherUpdateAt
   );
+  const layerModifiedDate = formatShortDate(resolvedPubDates.publisherLayerLastEditAt);
+  const maxCaseUpdatedDate = formatShortDate(resolvedPubDates.publisherMaxCaseUpdatedAt);
+  const canonicalPubDate = formatShortDate(resolvedPubDates.canonicalPublisherTimestamp);
   const activeFeedObservedDate = formatShortDate(
     publisherContext?.lastObservedAt || summary.latestObservedInActiveFeedAt
   );
@@ -106,6 +109,11 @@ export function CodeViolationsCard({
               {summary.officiallyClosedCount} Officially Closed
             </span>
           )}
+          {summary.otherHistoricalCount > 0 && (
+            <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700/80">
+              {summary.otherHistoricalCount} Historical Other / Unspecified Stage
+            </span>
+          )}
           <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-950 text-slate-400 border border-slate-800">
             {records.length} Total
           </span>
@@ -127,7 +135,27 @@ export function CodeViolationsCard({
               <span>Feed Membership vs. Official Status &amp; Publisher Freshness</span>
             </span>
             <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-400">
-              {activeFeedPubDate && (
+              {layerModifiedDate ? (
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="w-3 h-3 text-amber-400" />
+                  <span>
+                    City Layer Last Modified:{' '}
+                    <strong
+                      className={
+                        summary.publisherFreshnessState === 'STALE'
+                          ? 'text-amber-300'
+                          : 'text-slate-200'
+                      }
+                    >
+                      {layerModifiedDate}
+                    </strong>
+                    {summary.publisherFreshnessState === 'STALE' &&
+                    summary.daysSincePublisherUpdate !== null
+                      ? ` (Stale: ${Math.round(summary.daysSincePublisherUpdate)}d > ${ACTIVE_FEED_PUBLISHER_STALE_DAYS}d)`
+                      : ''}
+                  </span>
+                </span>
+              ) : canonicalPubDate ? (
                 <span className="inline-flex items-center gap-1">
                   <Clock className="w-3 h-3 text-amber-400" />
                   <span>
@@ -139,13 +167,19 @@ export function CodeViolationsCard({
                           : 'text-slate-200'
                       }
                     >
-                      {activeFeedPubDate}
+                      {canonicalPubDate}
                     </strong>
                     {summary.publisherFreshnessState === 'STALE' &&
                     summary.daysSincePublisherUpdate !== null
                       ? ` (Stale: ${Math.round(summary.daysSincePublisherUpdate)}d > ${ACTIVE_FEED_PUBLISHER_STALE_DAYS}d)`
                       : ''}
                   </span>
+                </span>
+              ) : null}
+              {maxCaseUpdatedDate && maxCaseUpdatedDate !== layerModifiedDate && (
+                <span>
+                  Latest Case Record Update:{' '}
+                  <strong className="text-slate-200">{maxCaseUpdatedDate}</strong>
                 </span>
               )}
               {activeFeedObservedDate && (
@@ -259,8 +293,12 @@ export function CodeViolationsCard({
                       {a.officialStageLabel}
                     </span>
 
-                    {openedStr && (
+                    {openedStr ? (
                       <span className="text-[11px] text-slate-400">Opened {openedStr}</span>
+                    ) : (
+                      <span className="text-[11px] text-slate-500 italic">
+                        Opening date not recorded
+                      </span>
                     )}
                   </div>
                 </div>

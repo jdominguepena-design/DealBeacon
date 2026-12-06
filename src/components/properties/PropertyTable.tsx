@@ -16,10 +16,31 @@ import {
 
 interface PropertyTableProps {
   properties: RealPropertySummaryDTO[];
+  activeCodeEnforcementFilter?: string;
 }
 
-export function PropertyTable({ properties }: PropertyTableProps) {
+export function PropertyTable({
+  properties,
+  activeCodeEnforcementFilter,
+}: PropertyTableProps) {
   if (properties.length === 0) {
+    if (activeCodeEnforcementFilter === 'ABSENT_FROM_ACTIVE_FEED') {
+      return (
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-12 text-center max-w-2xl mx-auto">
+          <Building className="w-12 h-12 text-amber-500/60 mx-auto mb-3" />
+          <h3 className="text-base font-bold text-white">
+            No properties currently have cases absent from the latest active feed
+          </h3>
+          <p className="text-xs text-slate-300 mt-2 leading-relaxed">
+            Every code-enforcement case previously observed in Omaha&apos;s active feed is still present in DealBeacon&apos;s latest imported active snapshot.
+          </p>
+          <p className="text-[11px] text-slate-400 mt-1.5 leading-relaxed">
+            Properties will appear here only after a future complete city active snapshot drops a previously observed case without officially confirming closure. To view older 2024 extract cases never seen in the active feed, use the <strong className="text-slate-200">Historical Code Only (2024)</strong> filter.
+          </p>
+        </div>
+      );
+    }
+
     return (
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-12 text-center">
         <Building className="w-12 h-12 text-slate-600 mx-auto mb-3" />

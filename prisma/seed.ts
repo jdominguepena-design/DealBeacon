@@ -130,7 +130,7 @@ async function main() {
             id: code.id,
             propertyId: createdProp.id,
             caseNumber: code.caseNumber,
-            violationDate: new Date(code.violationDate),
+            violationDate: code.violationDate ? new Date(code.violationDate) : null,
             violationType: code.violationType,
             severity: code.severity as any,
             status: code.status,

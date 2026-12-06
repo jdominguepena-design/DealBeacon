@@ -124,7 +124,10 @@ export function HotlineReportsCard({
                     <span className="font-mono font-bold text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
                       Req #{report.requestId}
                     </span>
-                    <span className="font-semibold text-slate-200">
+                    <span
+                      className="font-semibold text-slate-200"
+                      title="Verbatim category string reported by City of Omaha Mayor's Hotline (311)"
+                    >
                       {report.reportCategory || 'General Inquiry'}
                     </span>
                   </div>
@@ -205,7 +208,7 @@ export function HotlineReportsCard({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-3">
                     <span
                       className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
                         report.status?.toUpperCase() === 'CLOSED' ||
@@ -222,7 +225,7 @@ export function HotlineReportsCard({
                         href={report.sourceUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-amber-400 hover:text-amber-300 hover:underline"
+                        className="inline-flex items-center gap-1 pl-1 text-amber-400 hover:text-amber-300 hover:underline"
                         title="View raw record query on Omaha Hotline ArcGIS REST API"
                       >
                         <span>REST Record</span>

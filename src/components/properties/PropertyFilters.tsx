@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Filter,
@@ -13,6 +13,7 @@ import {
   Home,
   AlertOctagon,
 } from 'lucide-react';
+import { normalizeSearchQuery, SEARCH_DEBOUNCE_MS } from '@/lib/ui-helpers';
 
 interface PropertyFiltersProps {
   currentFilters: {
@@ -37,6 +38,13 @@ interface PropertyFiltersProps {
 export function PropertyFilters({ currentFilters }: PropertyFiltersProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const [searchInput, setSearchInput] = useState(currentFilters.query ?? '');
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Sync local search input when URL filter resets or changes externally
+  useEffect(() => {
+    setSearchInput(currentFilters.query ?? '');
+  }, [currentFilters.query]);
 
   const updateParam = (key: string, value: string | null) => {
     const params = new URLSearchParams(searchParams.toString());
@@ -49,7 +57,42 @@ export function PropertyFilters({ currentFilters }: PropertyFiltersProps) {
     router.push(`/properties?${params.toString()}`);
   };
 
+  // Debounced search update (380ms) to avoid triggering a DB query on every keystroke
+  useEffect(() => {
+    const normalizedInput = normalizeSearchQuery(searchInput);
+    const normalizedCurrent = normalizeSearchQuery(currentFilters.query);
+    if (normalizedInput === normalizedCurrent) return;
+
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = setTimeout(() => {
+      updateParam('query', normalizedInput);
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchInput, currentFilters.query]);
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    updateParam('query', normalizeSearchQuery(searchInput));
+  };
+
   const handleReset = () => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    setSearchInput('');
     router.push('/properties');
   };
 
@@ -68,17 +111,26 @@ export function PropertyFilters({ currentFilters }: PropertyFiltersProps) {
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-lg space-y-4">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        {/* Search bar */}
-        <div className="relative flex-1 min-w-[240px]">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            placeholder="Search address, Douglas County PIN, or owner name..."
-            value={currentFilters.query ?? ''}
-            onChange={(e) => updateParam('query', e.target.value.trim() ? e.target.value : null)}
-            className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-4 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-amber-500 transition"
-          />
-        </div>
+        {/* Debounced Search bar with explicit Search/Enter submission */}
+        <form onSubmit={handleSearchSubmit} className="relative flex items-center gap-2 flex-1 min-w-[240px]">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              placeholder="Search address, Douglas County PIN, or owner name..."
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              aria-label="Search address, Douglas County PIN, or owner name"
+              className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-4 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-amber-500 transition"
+            />
+          </div>
+          <button
+            type="submit"
+            className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition shrink-0"
+          >
+            Search
+          </button>
+        </form>
 
         {/* Quick Filters */}
         <div className="flex flex-wrap items-center gap-2">

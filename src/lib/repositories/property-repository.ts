@@ -689,30 +689,18 @@ export async function countEligibleProperties(
 }
 
 const CODE_VIOLATION_SUMMARY_SELECT = {
-  id: true,
-  propertyId: true,
   caseNumber: true,
   sourceName: true,
   enforcementStage: true,
   statusCurrent: true,
   statusCurrentMapped: true,
   status: true,
-  severity: true,
-  violationType: true,
   isVacant: true,
-  vacateReason: true,
   hasDemoOrder: true,
-  demoIssuedDate: true,
-  openedDate: true,
-  complianceDate: true,
   lastUpdatedSource: true,
   activeFeedStatus: true,
-  firstSeenInActiveFeedAt: true,
   lastSeenInActiveFeedAt: true,
   absentFromActiveFeedAt: true,
-  lastActiveSnapshotRunId: true,
-  latestSourceRecordId: true,
-  createdAt: true,
 } as const;
 
 /**
@@ -898,15 +886,28 @@ export function mapTaxLiens(records?: any[] | null): PropertyTaxLienDTO[] {
  */
 export function mapCodeViolations(records?: any[] | null): CodeViolationDTO[] {
   if (!records || records.length === 0) return [];
-  return records.map((v) => ({
-    id: v.id,
+  return records.map((v) => {
+    const isMunicipalAccelaSource =
+      v.sourceName === 'OMAHA_ACCELA_CODE_ENFORCEMENT' ||
+      v.sourceName === 'OMAHA_CODE_VIOLATIONS_ACTIVE';
+
+    const openedIso = v.openedDate
+      ? (typeof v.openedDate === 'string' ? v.openedDate : v.openedDate.toISOString())
+      : null;
+
+    // For Omaha Accela / Active records, openedDate is the sole authoritative opening date.
+    // Legacy rows where openedDate was null had the backward-compat violationDate column filled
+    // with ingestion-time `new Date()` (~createdAt) by older importers — never expose that as an opening date.
+    const rawViolationIso = v.violationDate
+      ? (typeof v.violationDate === 'string' ? v.violationDate : v.violationDate.toISOString())
+      : null;
+    const violationDate = isMunicipalAccelaSource ? openedIso : (rawViolationIso ?? openedIso);
+
+    return {
+    id: v.id ?? v.caseNumber ?? '',
     propertyId: v.propertyId ?? null,
     caseNumber: v.caseNumber,
-    violationDate: v.violationDate
-      ? (typeof v.violationDate === 'string' ? v.violationDate : v.violationDate.toISOString())
-      : (v.openedDate
-        ? (typeof v.openedDate === 'string' ? v.openedDate : v.openedDate.toISOString())
-        : (typeof v.createdAt === 'string' ? v.createdAt : v.createdAt.toISOString())),
+    violationDate,
     violationType: v.violationType || v.caseType || 'HOUSING_CODE_INSPECTION',
     severity: v.severity ?? 'MEDIUM',
     status: v.statusCurrentMapped || v.status || 'OPEN',
@@ -915,7 +916,9 @@ export function mapCodeViolations(records?: any[] | null): CodeViolationDTO[] {
     complianceDate: v.complianceDate
       ? (typeof v.complianceDate === 'string' ? v.complianceDate : v.complianceDate.toISOString())
       : null,
-    createdAt: typeof v.createdAt === 'string' ? v.createdAt : v.createdAt.toISOString(),
+    createdAt: v.createdAt
+      ? (typeof v.createdAt === 'string' ? v.createdAt : v.createdAt.toISOString())
+      : '',
     sourceName: v.sourceName,
     sourceObjectId: v.sourceObjectId ?? null,
     sourceGlobalId: v.sourceGlobalId ?? null,
@@ -970,7 +973,8 @@ export function mapCodeViolations(records?: any[] | null): CodeViolationDTO[] {
           : v.absentFromActiveFeedAt.toISOString())
       : null,
     lastActiveSnapshotRunId: v.lastActiveSnapshotRunId ?? null,
-  }));
+    };
+  });
 }
 
 /**
@@ -1006,7 +1010,6 @@ export async function getEligiblePropertyById(
         dcaAccountType: true,
         latitude: true,
         longitude: true,
-        geometryGeoJson: true,
         municipalJurisdiction: true,
         assessorUrl: true,
         treasurerUrl: true,
@@ -1150,7 +1153,7 @@ export async function getEligiblePropertyById(
     ...summary,
     legalDescription: record.legalDescription ?? null,
     dcaAccountType: record.dcaAccountType ?? null,
-    geometryGeoJson: record.geometryGeoJson ?? null,
+    geometryGeoJson: null,
     ownerDetail: primaryOwner
       ? {
           ownerName: primaryOwner.ownerName ?? null,
@@ -1221,7 +1224,6 @@ export async function getEligiblePropertyByPin(
         dcaAccountType: true,
         latitude: true,
         longitude: true,
-        geometryGeoJson: true,
         municipalJurisdiction: true,
         assessorUrl: true,
         treasurerUrl: true,
@@ -1365,7 +1367,7 @@ export async function getEligiblePropertyByPin(
     ...summary,
     legalDescription: record.legalDescription ?? null,
     dcaAccountType: record.dcaAccountType ?? null,
-    geometryGeoJson: record.geometryGeoJson ?? null,
+    geometryGeoJson: null,
     ownerDetail: primaryOwner
       ? {
           ownerName: primaryOwner.ownerName ?? null,
@@ -1416,13 +1418,78 @@ export interface RealDashboardMetricsDTO {
   recentPreviewProperties: RealPropertySummaryDTO[];
 }
 
+const DASHBOARD_CACHE_TTL_MS = 60_000;
+let dashboardMetricsCache: {
+  watermark: string;
+  expiresAt: number;
+  data: RealDashboardMetricsDTO;
+} | null = null;
+
+/**
+ * Formats Douglas County property type codes cleanly for UI display while keeping raw codes
+ * intact on the DTO for exact filter query matching.
+ */
+export function formatPropertyTypeLabel(rawType: string): string {
+  const knownLabels: Record<string, string> = {
+    RESIDENTIAL: 'Residential',
+    COMMERCIAL: 'Commercial',
+    TAX_EXEMPT: 'Tax-Exempt',
+    UTILITY: 'Utility',
+    INDUSTRIAL: 'Industrial',
+    MULTI_FAMILY: 'Multi-Family',
+    AGRICULTURAL: 'Agricultural',
+    CONDOMINIUM: 'Condominium',
+    SINGLE_FAMILY: 'Single-Family',
+    TOWNHOUSE: 'Townhouse',
+    DUPLEX: 'Duplex',
+    VACANT_LOT: 'Vacant Lot',
+    OTHER: 'Other',
+  };
+  if (knownLabels[rawType]) return knownLabels[rawType];
+  return rawType
+    .toLowerCase()
+    .split('_')
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
 /**
  * Returns aggregated statistics and sample property records for the DealBeacon dashboard.
  * All metrics are strictly filtered by INVESTOR_ELIGIBLE_WHERE (inside Omaha municipal limits).
+ *
+ * Uses a freshness-watermarked short-TTL (60s) cache keyed on the latest successful IngestionRun
+ * so repeat dashboard visits avoid 8 redundant full-table aggregates while guaranteeing instant
+ * invalidation whenever any new ingestion run completes.
  */
 export async function getDashboardMetrics(
   db: PrismaClient = defaultPrisma
 ): Promise<RealDashboardMetricsDTO> {
+  const useCache = db === defaultPrisma;
+  let watermark = '';
+
+  if (useCache) {
+    try {
+      const latestRun = await db.ingestionRun.findFirst({
+        where: { status: 'SUCCESS' },
+        orderBy: [{ completedAt: 'desc' }, { startedAt: 'desc' }],
+        select: { id: true, completedAt: true },
+      });
+      watermark = latestRun
+        ? `${latestRun.id}:${latestRun.completedAt?.toISOString() ?? ''}`
+        : 'NO_RUNS';
+      if (
+        dashboardMetricsCache &&
+        dashboardMetricsCache.watermark === watermark &&
+        Date.now() < dashboardMetricsCache.expiresAt
+      ) {
+        return dashboardMetricsCache.data;
+      }
+    } catch {
+      // Fall through to live uncached query on watermark lookup error
+    }
+  }
+
   const where = INVESTOR_ELIGIBLE_WHERE;
 
   const [
@@ -1553,29 +1620,18 @@ export async function getDashboardMetrics(
     getActiveCodeFeedPublisherContext(db),
   ]);
 
-  const typeLabels: Record<string, string> = {
-    RESIDENTIAL: 'Residential',
-    COMMERCIAL: 'Commercial',
-    TAX_EXEMPT: 'Tax-Exempt',
-    UTILITY: 'Utility',
-    INDUSTRIAL: 'Industrial',
-    MULTI_FAMILY: 'Multi-Family',
-    AGRICULTURAL: 'Agricultural',
-    CONDOMINIUM: 'Condominium',
-  };
-
   const propertyTypeDistribution = propertyTypeGroups.map((group) => {
     const count = group._count.id;
     const percentage = totalEligible > 0 ? (count / totalEligible) * 100 : 0;
     return {
       type: group.propertyType,
-      label: typeLabels[group.propertyType] || group.propertyType.replace('_', ' '),
+      label: formatPropertyTypeLabel(group.propertyType),
       count,
       percentage: Math.round(percentage * 10) / 10,
     };
   });
 
-  return {
+  const result: RealDashboardMetricsDTO = {
     totalEligible,
     withBuilding,
     noBuilding,
@@ -1587,5 +1643,15 @@ export async function getDashboardMetrics(
       mapToSummaryDTO(r, publisherContext)
     ),
   };
+
+  if (useCache && watermark) {
+    dashboardMetricsCache = {
+      watermark,
+      expiresAt: Date.now() + DASHBOARD_CACHE_TTL_MS,
+      data: result,
+    };
+  }
+
+  return result;
 }
 

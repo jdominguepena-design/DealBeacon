@@ -66,8 +66,12 @@ export interface CodeViolationAssessment {
   demoOrderLabel: string | null;
   /** Authoritative city/municipal event date (never DealBeacon ingestion timestamp) */
   authoritativeEventDate: string | null;
-  /** Authoritative publisher freshness timestamp (source edit or case update) */
+  /** Canonical publisher freshness timestamp (standardized precedence across banners & cards) */
   publisherTimestamp: string | null;
+  /** Distinct city ArcGIS layer modification timestamp, when available */
+  publisherLayerLastEditAt: string | null;
+  /** Distinct most-recent city case update timestamp across the active feed, when available */
+  publisherMaxCaseUpdatedAt: string | null;
   /** DealBeacon's latest observation timestamp in the active feed (kept separate from eventDate) */
   dealBeaconObservedAt: string | null;
   publisherFreshnessState: PublisherFreshnessState;
@@ -90,6 +94,7 @@ export interface PropertyCodeEnforcementSummary {
   absentFromLatestActiveCount: number;
   historicalUnconfirmedStageCount: number;
   officiallyClosedCount: number;
+  otherHistoricalCount: number;
   hasLatestActiveFeedCase: boolean;
   hasAbsentFromActiveFeedCase: boolean;
   hasHistoricalOnlyCase: boolean;
@@ -99,6 +104,8 @@ export interface PropertyCodeEnforcementSummary {
   hasLatestActiveFeedDemoOrder: boolean;
   hasHistoricalOrUnconfirmedDemoOrder: boolean;
   latestPublisherUpdateAt: string | null;
+  publisherLayerLastEditAt: string | null;
+  publisherMaxCaseUpdatedAt: string | null;
   latestObservedInActiveFeedAt: string | null;
   publisherFreshnessState: PublisherFreshnessState;
   daysSincePublisherUpdate: number | null;
@@ -301,6 +308,31 @@ export function evaluateCodeEnforcementPublisherFreshness(
 }
 
 /**
+ * Standardized publisher-date precedence used consistently across freshness evaluation,
+ * banners, case cards, and scoring. Keeps layer modification date and max case-update date
+ * explicitly distinct while providing one canonical freshness timestamp.
+ */
+export function resolveActiveFeedPublisherDates(
+  publisherContext?: CodeEnforcementPublisherContext | null,
+  fallbackRecordTimestamp?: string | Date | null
+): {
+  canonicalPublisherTimestamp: string | null;
+  publisherLayerLastEditAt: string | null;
+  publisherMaxCaseUpdatedAt: string | null;
+} {
+  const publisherLayerLastEditAt = toIsoOrNull(publisherContext?.upstreamLayerLastEditAt);
+  const publisherMaxCaseUpdatedAt = toIsoOrNull(publisherContext?.upstreamMaxCaseUpdatedAt);
+  const fallbackIso = toIsoOrNull(fallbackRecordTimestamp);
+
+  return {
+    canonicalPublisherTimestamp:
+      publisherLayerLastEditAt || publisherMaxCaseUpdatedAt || fallbackIso || null,
+    publisherLayerLastEditAt,
+    publisherMaxCaseUpdatedAt,
+  };
+}
+
+/**
  * Returns the authoritative municipal event date for a CodeViolation record.
  * Strictly excludes DealBeacon ingestion/observation timestamps (lastSeenInActiveFeedAt, createdAt).
  */
@@ -411,14 +443,21 @@ export function assessCodeViolation(
 
   const authoritativeEventDate = getAuthoritativeViolationEventDate(v);
 
-  // Source-level publisher timestamp takes priority for active-feed freshness, falling back to record lastUpdatedSource.
+  // Standardized publisher-date precedence: layer modification date > max case update > case update.
+  // Layer modification and max case update are also returned separately so UI can label both explicitly.
+  const {
+    canonicalPublisherTimestamp,
+    publisherLayerLastEditAt,
+    publisherMaxCaseUpdatedAt,
+  } = resolveActiveFeedPublisherDates(
+    options.publisherContext,
+    toIsoOrNull(v.lastUpdatedSource) || authoritativeEventDate
+  );
+
   const publisherTimestamp =
     activeFeedStatus === 'HISTORICAL_BASELINE_ONLY'
       ? toIsoOrNull(v.lastUpdatedSource) || authoritativeEventDate
-      : toIsoOrNull(options.publisherContext?.upstreamLayerLastEditAt) ||
-        toIsoOrNull(options.publisherContext?.upstreamMaxCaseUpdatedAt) ||
-        toIsoOrNull(v.lastUpdatedSource) ||
-        authoritativeEventDate;
+      : canonicalPublisherTimestamp;
 
   const { publisherFreshnessState, daysSincePublisherUpdate } =
     evaluateCodeEnforcementPublisherFreshness(
@@ -557,6 +596,8 @@ export function assessCodeViolation(
     demoOrderLabel,
     authoritativeEventDate,
     publisherTimestamp,
+    publisherLayerLastEditAt,
+    publisherMaxCaseUpdatedAt,
     dealBeaconObservedAt,
     publisherFreshnessState,
     daysSincePublisherUpdate,
@@ -578,6 +619,7 @@ export function summarizePropertyCodeEnforcement(
   let absentFromLatestActiveCount = 0;
   let historicalUnconfirmedStageCount = 0;
   let officiallyClosedCount = 0;
+  let otherHistoricalCount = 0;
   let hasHistoricalOnlyCase = false;
   let hasLatestActiveFeedVacancy = false;
   let hasHistoricalOrUnconfirmedVacancy = false;
@@ -617,6 +659,8 @@ export function summarizePropertyCodeEnforcement(
       historicalUnconfirmedStageCount++;
     } else if (a.evidenceTier === 'OFFICIALLY_CLOSED') {
       officiallyClosedCount++;
+    } else {
+      otherHistoricalCount++;
     }
 
     if (a.vacancyIndicator === 'LATEST_ACTIVE_FEED_VACANCY') {
@@ -638,12 +682,11 @@ export function summarizePropertyCodeEnforcement(
     }
   }
 
-  // Fallback publisher timestamp from context if present
-  if (latestPublisherMs === null && inLatestActiveFeedCount > 0) {
-    const fallback = parseValidDate(
-      options.publisherContext?.upstreamLayerLastEditAt ??
-        options.publisherContext?.upstreamMaxCaseUpdatedAt
-    );
+  const resolvedContextDates = resolveActiveFeedPublisherDates(options.publisherContext);
+
+  // Standardized publisher timestamp precedence from context
+  if (latestPublisherMs === null && inLatestActiveFeedCount > 0 && resolvedContextDates.canonicalPublisherTimestamp) {
+    const fallback = parseValidDate(resolvedContextDates.canonicalPublisherTimestamp);
     if (fallback) latestPublisherMs = fallback.getTime();
   }
   if (latestObservedMs === null && (inLatestActiveFeedCount > 0 || absentFromLatestActiveCount > 0)) {
@@ -718,6 +761,7 @@ export function summarizePropertyCodeEnforcement(
     absentFromLatestActiveCount,
     historicalUnconfirmedStageCount,
     officiallyClosedCount,
+    otherHistoricalCount,
     hasLatestActiveFeedCase: inLatestActiveFeedCount > 0,
     hasAbsentFromActiveFeedCase: absentFromLatestActiveCount > 0,
     hasHistoricalOnlyCase,
@@ -727,6 +771,8 @@ export function summarizePropertyCodeEnforcement(
     hasLatestActiveFeedDemoOrder,
     hasHistoricalOrUnconfirmedDemoOrder,
     latestPublisherUpdateAt,
+    publisherLayerLastEditAt: resolvedContextDates.publisherLayerLastEditAt,
+    publisherMaxCaseUpdatedAt: resolvedContextDates.publisherMaxCaseUpdatedAt,
     latestObservedInActiveFeedAt,
     publisherFreshnessState,
     daysSincePublisherUpdate,

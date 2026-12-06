@@ -37,7 +37,7 @@ export default async function SavedPage() {
         </div>
         <h3 className="text-lg font-bold text-white">Saved Lead Pipeline — Coming in Next Phase</h3>
         <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-          DealBeacon is currently operating in public-records exploration mode across 2,839 Douglas County parcels. Custom user lead lists, note tracking, and outreach pipelines for real parcels are under development and not yet enabled.
+          DealBeacon is currently operating in public-records exploration mode across verified Omaha parcels sourced from Douglas County Assessor and GIS records. Custom user lead lists, note tracking, and outreach pipelines for real parcels are under development and not yet enabled.
         </p>
         <p className="text-xs text-slate-400">
           In adherence to data truth invariants, synthetic demonstration leads have been removed.

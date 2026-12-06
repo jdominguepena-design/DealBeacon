@@ -90,9 +90,15 @@ export function synthesizePropertyTimeline(
         referenceDate: context.referenceDate,
       });
 
-      const eventDateIso = new Date(
-        code.openedDate || code.violationDate || code.lastUpdatedSource || code.createdAt
-      ).toISOString();
+      // Prefer official municipal dates; never substitute ingestion createdAt when an official date exists
+      const officialDateSource =
+        code.openedDate ||
+        code.violationDate ||
+        code.initialInspectionDate ||
+        code.lastUpdatedSource;
+      const eventDateIso = officialDateSource
+        ? new Date(officialDateSource).toISOString()
+        : new Date(code.createdAt).toISOString();
 
       let titlePrefix = 'City Code Case Filed';
       if (assessment.evidenceTier === 'OFFICIALLY_CLOSED') {
