@@ -19,19 +19,31 @@ interface TestReportItem {
 
 const report: TestReportItem[] = [];
 
-function record(id: string, name: string, status: 'PASS' | 'FAIL', details?: string, screenshot?: string) {
+function record(
+  id: string,
+  name: string,
+  status: 'PASS' | 'FAIL',
+  details?: string,
+  screenshot?: string
+) {
   report.push({ id, name, status, details, screenshot });
   const icon = status === 'PASS' ? '✔ PASS' : '❌ FAIL';
-  console.log(`${icon} [${id}] ${name}${details ? ` - ${details}` : ''}${screenshot ? ` (Screenshot: ${screenshot})` : ''}`);
+  console.log(
+    `${icon} [${id}] ${name}${details ? ` - ${details}` : ''}${screenshot ? ` (Screenshot: ${screenshot})` : ''}`
+  );
 }
 
-async function runStage11EBrowserSuite() {
-  console.log('=== DEALBEACON STAGE 11E REAL DASHBOARD BROWSER ACCEPTANCE SUITE ===\n');
-  console.log(`Target: http://localhost:3000\n`);
+function parseFormattedNumber(text: string): number {
+  const match = text.replace(/,/g, '').match(/\d+/);
+  return match ? parseInt(match[0], 10) : 0;
+}
 
-  const browser: Browser = await chromium.launch({
-    headless: true,
-  });
+async function runDashboardAcceptanceSuite() {
+  console.log('=== DEALBEACON STAGE 18 DASHBOARD BROWSER ACCEPTANCE SUITE ===\n');
+  const baseUrl = process.env.E2E_BASE_URL || 'http://127.0.0.1:3000';
+  console.log(`Target: ${baseUrl}\n`);
+
+  const browser: Browser = await chromium.launch({ headless: true });
 
   try {
     // -------------------------------------------------------------
@@ -42,166 +54,269 @@ async function runStage11EBrowserSuite() {
     });
     const page: Page = await desktopContext.newPage();
 
-    // D01: Homepage initial load & header
+    const consoleErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', (err) => consoleErrors.push(err.message));
+
+    // D01: Homepage initial load, light-theme header, public nav & contextual data notice
     {
-      await page.goto('http://localhost:3000/', { waitUntil: 'networkidle' });
+      await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
       const h1Text = await page.locator('h1').innerText();
-      const demoBannerText = await page.locator('text=PUBLIC RECORDS PREVIEW').count();
+      const freeRecordsBadge = await page
+        .locator('text=Free Public Records · Douglas County')
+        .count();
+      const adminNavLinks = await page
+        .locator('header nav[aria-label="Primary Navigation"] a[href="/admin"]')
+        .count();
       const hasSyntheticScore = await page.locator('text=Score 80+').count();
+      const isDarkMode = await page.evaluate(() =>
+        document.documentElement.classList.contains('dark')
+      );
+
+      // Open contextual Data & Source Notice popover and verify provenance disclosures
+      const noticeBtn = page.locator('button:has-text("Data & Source Notice")');
+      await noticeBtn.click();
+      const noticeOpen = await noticeBtn.getAttribute('aria-expanded');
+      const noticeContent = await page
+        .locator('text=Omaha Public Records & Provenance Notice')
+        .count();
+      await page.keyboard.press('Escape');
+      const noticeClosed = await noticeBtn.getAttribute('aria-expanded');
 
       const pass =
-        h1Text.includes('Omaha Property Intelligence Overview') &&
-        demoBannerText > 0 &&
-        hasSyntheticScore === 0;
+        h1Text.includes('Omaha Public Property Records') &&
+        freeRecordsBadge > 0 &&
+        adminNavLinks === 0 &&
+        hasSyntheticScore === 0 &&
+        !isDarkMode &&
+        noticeOpen === 'true' &&
+        noticeContent > 0 &&
+        noticeClosed === 'false';
 
       const ssPath = 'screenshots/11-dashboard-desktop-1440x900.png';
       await page.screenshot({ path: path.join(ARTIFACTS_DIR, ssPath) });
-      record('D01', 'Homepage Load & Header Real Public Records Notice', pass ? 'PASS' : 'FAIL', `h1: "${h1Text}", synthetic score elements: ${hasSyntheticScore}`, ssPath);
+      record(
+        'D01',
+        'Homepage Load, Light Theme, Public Nav & Contextual Provenance Popover',
+        pass ? 'PASS' : 'FAIL',
+        `h1: "${h1Text}", adminNav: ${adminNavLinks}, darkClass: ${isDarkMode}, syntheticScores: ${hasSyntheticScore}`,
+        ssPath
+      );
     }
 
-    // D02: All 6 KPI cards render exact Neon DEV counts
+    // D02: All 6 KPI cards render consistent real Neon DEV counts
+    const kpiCounts: Record<string, number> = {};
     {
-      const eligibleText = await page.locator('text=2,839').first().count();
-      const withBuildingText = await page.locator('text=1,864').first().count();
-      const noBuildingText = await page.locator('text=975').first().count();
-      const probableBusinessText = await page.locator('text=1,209').first().count();
-      const likelyAbsenteeText = await page.locator('text=419').first().count();
-      const unassignedAddressText = await page.locator('text=663').first().count();
+      const kpiLabels = [
+        'Eligible Omaha Parcels',
+        'Structures Recorded',
+        'No Building Recorded',
+        'Probable Business / Entity',
+        'Likely Absentee Owners',
+        'Unassigned Situs Parcels',
+      ];
+
+      for (const label of kpiLabels) {
+        const card = page
+          .locator(`section[aria-label="Omaha Parcel Summary Metrics"] a:has-text("${label}")`)
+          .first();
+        const numText = await card.locator('.text-2xl').innerText();
+        kpiCounts[label] = parseFormattedNumber(numText);
+      }
+
+      const total = kpiCounts['Eligible Omaha Parcels'];
+      const withBldg = kpiCounts['Structures Recorded'];
+      const noBldg = kpiCounts['No Building Recorded'];
 
       const pass =
-        eligibleText > 0 &&
-        withBuildingText > 0 &&
-        noBuildingText > 0 &&
-        probableBusinessText > 0 &&
-        likelyAbsenteeText > 0 &&
-        unassignedAddressText > 0;
+        total > 100000 &&
+        withBldg > 0 &&
+        noBldg > 0 &&
+        withBldg + noBldg === total &&
+        kpiCounts['Probable Business / Entity'] > 0 &&
+        kpiCounts['Likely Absentee Owners'] > 0 &&
+        kpiCounts['Unassigned Situs Parcels'] > 0;
 
-      record('D02', 'All 6 Dashboard KPI Counts Match Neon DEV Exactly', pass ? 'PASS' : 'FAIL', `2,839 / 1,864 / 975 / 1,209 / 419 / 663 verified`);
+      record(
+        'D02',
+        'All 6 Dashboard KPI Counts Render Real Reconciled Neon DEV Totals',
+        pass ? 'PASS' : 'FAIL',
+        `Total=${total.toLocaleString()}, Bldg=${withBldg.toLocaleString()}, NoBldg=${noBldg.toLocaleString()}`
+      );
     }
 
-    // D03: Click KPI Card "Structures Recorded" -> /properties?hasBuilding=true (1,864)
-    {
-      await page.goto('http://localhost:3000/', { waitUntil: 'networkidle' });
+    // D03-D07: Clicking KPI cards navigates to exact filtered /properties views matching counts
+    const kpiRouteChecks = [
+      {
+        id: 'D03',
+        label: 'Structures Recorded',
+        param: 'hasBuilding=true',
+      },
+      {
+        id: 'D04',
+        label: 'No Building Recorded',
+        param: 'hasBuilding=false',
+      },
+      {
+        id: 'D05',
+        label: 'Probable Business / Entity',
+        param: 'corporateStatus=PROBABLE_CORPORATE_NAME',
+      },
+      {
+        id: 'D06',
+        label: 'Likely Absentee Owners',
+        param: 'absenteeStatus=ABSENTEE',
+      },
+      {
+        id: 'D07',
+        label: 'Unassigned Situs Parcels',
+        param: 'hasAuthoritativeAddress=false',
+      },
+    ];
+
+    for (const check of kpiRouteChecks) {
+      await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
       await Promise.all([
-        page.waitForURL('**/properties?hasBuilding=true'),
-        page.click('a:has-text("Structures Recorded")'),
+        page.waitForURL(`**/properties?${check.param}`),
+        page
+          .locator(
+            `section[aria-label="Omaha Parcel Summary Metrics"] a:has-text("${check.label}")`
+          )
+          .first()
+          .click(),
       ]);
       await page.waitForLoadState('networkidle');
 
-      const countPill = await page.locator('text=Showing').innerText();
-      const pass = page.url().includes('hasBuilding=true') && countPill.includes('1,864');
-      record('D03', 'KPI Click: Structures Recorded -> /properties?hasBuilding=true', pass ? 'PASS' : 'FAIL', `Destination verified: "${countPill}"`);
+      const countText = await page.locator('div[aria-live="polite"]').first().innerText();
+      const expectedStr = kpiCounts[check.label].toLocaleString();
+      const pass =
+        page.url().includes(check.param) && countText.includes(expectedStr);
+      record(
+        check.id,
+        `KPI Click: ${check.label} -> /properties?${check.param}`,
+        pass ? 'PASS' : 'FAIL',
+        `Expected "${expectedStr}" in "${countText}"`
+      );
     }
 
-    // D04: Click KPI Card "No Building Recorded" -> /properties?hasBuilding=false (975)
+    // D08: Property Type Distribution click ("Commercial")
     {
-      await page.goto('http://localhost:3000/', { waitUntil: 'networkidle' });
-      await Promise.all([
-        page.waitForURL('**/properties?hasBuilding=false'),
-        page.click('a:has-text("No Building Recorded")'),
-      ]);
-      await page.waitForLoadState('networkidle');
-
-      const countPill = await page.locator('text=Showing').innerText();
-      const pass = page.url().includes('hasBuilding=false') && countPill.includes('975');
-      record('D04', 'KPI Click: No Building Recorded -> /properties?hasBuilding=false', pass ? 'PASS' : 'FAIL', `Destination verified: "${countPill}"`);
-    }
-
-    // D05: Click KPI Card "Probable Business / Entity" -> /properties?corporateStatus=PROBABLE_CORPORATE_NAME (1,209)
-    {
-      await page.goto('http://localhost:3000/', { waitUntil: 'networkidle' });
-      await Promise.all([
-        page.waitForURL('**/properties?corporateStatus=PROBABLE_CORPORATE_NAME'),
-        page.click('a:has-text("Probable Business / Entity")'),
-      ]);
-      await page.waitForLoadState('networkidle');
-
-      const countPill = await page.locator('text=Showing').innerText();
-      const pass = page.url().includes('corporateStatus=PROBABLE_CORPORATE_NAME') && countPill.includes('1,209');
-      record('D05', 'KPI Click: Probable Business -> /properties?corporateStatus=PROBABLE_CORPORATE_NAME', pass ? 'PASS' : 'FAIL', `Destination verified: "${countPill}"`);
-    }
-
-    // D06: Click KPI Card "Likely Absentee Owners" -> /properties?absenteeStatus=ABSENTEE (419)
-    {
-      await page.goto('http://localhost:3000/', { waitUntil: 'networkidle' });
-      await Promise.all([
-        page.waitForURL('**/properties?absenteeStatus=ABSENTEE'),
-        page.click('a:has-text("Likely Absentee Owners")'),
-      ]);
-      await page.waitForLoadState('networkidle');
-
-      const countPill = await page.locator('text=Showing').innerText();
-      const pass = page.url().includes('absenteeStatus=ABSENTEE') && countPill.includes('419');
-      record('D06', 'KPI Click: Likely Absentee -> /properties?absenteeStatus=ABSENTEE', pass ? 'PASS' : 'FAIL', `Destination verified: "${countPill}"`);
-    }
-
-    // D07: Click KPI Card "Unassigned Situs Parcels" -> /properties?hasAuthoritativeAddress=false (663)
-    {
-      await page.goto('http://localhost:3000/', { waitUntil: 'networkidle' });
-      await Promise.all([
-        page.waitForURL('**/properties?hasAuthoritativeAddress=false'),
-        page.click('a:has-text("Unassigned Situs Parcels")'),
-      ]);
-      await page.waitForLoadState('networkidle');
-
-      const countPill = await page.locator('text=Showing').innerText();
-      const pass = page.url().includes('hasAuthoritativeAddress=false') && countPill.includes('663');
-      record('D07', 'KPI Click: Unassigned Situs Parcels -> /properties?hasAuthoritativeAddress=false', pass ? 'PASS' : 'FAIL', `Destination verified: "${countPill}"`);
-    }
-
-    // D08: Property Type Distribution: Click "Commercial" -> /properties?propertyType=COMMERCIAL (474)
-    {
-      await page.goto('http://localhost:3000/', { waitUntil: 'networkidle' });
+      await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+      const commercialCard = page.locator('a[href="/properties?propertyType=COMMERCIAL"]').first();
+      const commercialText = await commercialCard.innerText();
       await Promise.all([
         page.waitForURL('**/properties?propertyType=COMMERCIAL'),
-        page.click('a:has-text("Commercial")'),
+        commercialCard.click(),
       ]);
       await page.waitForLoadState('networkidle');
 
-      const countPill = await page.locator('text=Showing').innerText();
-      const pass = page.url().includes('propertyType=COMMERCIAL') && countPill.includes('474');
-      record('D08', 'Distribution Click: Commercial -> /properties?propertyType=COMMERCIAL', pass ? 'PASS' : 'FAIL', `Destination verified: "${countPill}"`);
+      const countText = await page.locator('div[aria-live="polite"]').first().innerText();
+      const pass =
+        page.url().includes('propertyType=COMMERCIAL') &&
+        countText.includes('parcels');
+      record(
+        'D08',
+        'Distribution Click: Commercial -> /properties?propertyType=COMMERCIAL',
+        pass ? 'PASS' : 'FAIL',
+        `Card: "${commercialText.replace(/\n/g, ' ')}", Destination: "${countText}"`
+      );
     }
 
-    // D09: Property Preview Feed: Click "View Details" navigates to valid real property page
+    // D09: Hero Search Form & Preview Feed -> Real Property Detail Navigation
     {
-      await page.goto('http://localhost:3000/', { waitUntil: 'networkidle' });
-      const firstPreviewTitle = await page.locator('.divide-y a[href*="/properties/"]').first().innerText();
+      await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+      await page.locator('form[role="search"] input[type="search"]').fill('0117360001');
       await Promise.all([
-        page.waitForURL('**/properties/cmv*'),
-        page.locator('.divide-y a:has-text("View Details")').first().click(),
+        page.waitForURL('**/properties?query=0117360001'),
+        page.locator('form[role="search"] button:has-text("Search Records")').click(),
+      ]);
+      await page.waitForLoadState('networkidle');
+      const foundAddress = await page.locator('text=4424 N 132 ST').count();
+
+      // Also verify Preview Feed View Profile link
+      await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+      await Promise.all([
+        page.waitForURL('**/properties/*'),
+        page.locator('article a:has-text("View Profile")').first().click(),
       ]);
       await page.waitForLoadState('networkidle');
 
       const detailUrl = page.url();
-      const notFoundCount = await page.locator('text=404').count();
-      const legalNoticeCount = await page.locator('text=Douglas County Parcel GIS Source').count();
+      const notFoundCount = await page.locator('h1:has-text("404")').count();
+      const overviewCount = await page
+        .locator('h2:has-text("Parcel & Building Information")')
+        .count();
 
-      const pass = detailUrl.includes('/properties/cmv') && notFoundCount === 0 && legalNoticeCount > 0;
+      const pass =
+        foundAddress > 0 &&
+        detailUrl.includes('/properties/') &&
+        notFoundCount === 0 &&
+        overviewCount > 0;
       const ssPath = 'screenshots/12-dashboard-preview-detail-desktop.png';
       await page.screenshot({ path: path.join(ARTIFACTS_DIR, ssPath) });
-
-      record('D09', 'Homepage Preview Feed to Real Detail Navigation', pass ? 'PASS' : 'FAIL', `Loaded ${detailUrl} without 404`, ssPath);
+      record(
+        'D09',
+        'Hero Search & Preview Feed to Real Property Profile Navigation',
+        pass ? 'PASS' : 'FAIL',
+        `Search matched 4424 N 132 ST (${foundAddress}), loaded ${detailUrl}`,
+        ssPath
+      );
     }
 
-    // D10: /saved Page: Honest Coming Soon / Pipeline Notice (zero synthetic leads)
+    // D10: /saved Page: Honest Disabled-Feature Notice (zero synthetic leads)
     {
-      await page.goto('http://localhost:3000/saved', { waitUntil: 'networkidle' });
-      const comingSoonHeading = await page.locator('h3:has-text("Saved Lead Pipeline — Coming in Next Phase")').count();
-      const syntheticScoreBadge = await page.locator('text=Score').count();
-      const browseButton = await page.locator('a:has-text("Browse Real Omaha Public Records")').count();
+      await page.goto(`${baseUrl}/saved`, { waitUntil: 'networkidle' });
+      const heading = await page
+        .locator('h2:has-text("Personal Saved Lists Are Planned for a Future Phase")')
+        .count();
+      const disabledBadge = await page
+        .locator('text=Saving Not Yet Enabled')
+        .count();
+      const syntheticScore = await page.locator('text=Opportunity Score').count();
+      const browseBtn = await page
+        .locator('a:has-text("Explore Omaha Property Directory")')
+        .count();
 
-      const pass = comingSoonHeading > 0 && syntheticScoreBadge === 0 && browseButton > 0;
+      const pass =
+        heading > 0 &&
+        disabledBadge > 0 &&
+        syntheticScore === 0 &&
+        browseBtn === 1;
       const ssPath = 'screenshots/13-saved-coming-soon-desktop.png';
       await page.screenshot({ path: path.join(ARTIFACTS_DIR, ssPath) });
+      record(
+        'D10',
+        '/saved Page Honest Disabled-State Notice (Zero Synthetic Leads)',
+        pass ? 'PASS' : 'FAIL',
+        `Heading=${heading}, DisabledBadge=${disabledBadge}, ExploreCTAs=${browseBtn}`,
+        ssPath
+      );
+    }
 
-      record('D10', '/saved Page Honest Pipeline Notice (No Synthetic Leads)', pass ? 'PASS' : 'FAIL', `Zero fake scores, honest notice rendered`, ssPath);
+    // D11: /admin fails closed in public production build
+    {
+      await page.goto(`${baseUrl}/admin`, { waitUntil: 'networkidle' });
+      const restricted = await page
+        .locator('h1:has-text("Administrator Access Restricted")')
+        .count();
+      const consoleVisible = await page
+        .locator('text=Ingestion Runs Log')
+        .count();
+      const pass = restricted > 0 && consoleVisible === 0;
+      record(
+        'D11',
+        '/admin Route Fails Closed for Public Sessions',
+        pass ? 'PASS' : 'FAIL',
+        `Restricted=${restricted}, ConsoleVisible=${consoleVisible}`
+      );
     }
 
     await desktopContext.close();
 
     // -------------------------------------------------------------
-    // Mobile Viewport (390 x 844)
+    // Mobile Viewport (390 x 844) & Small Mobile (320 x 568)
     // -------------------------------------------------------------
     const mobileContext: BrowserContext = await browser.newContext({
       viewport: { width: 390, height: 844 },
@@ -210,47 +325,101 @@ async function runStage11EBrowserSuite() {
     });
     const mobilePage: Page = await mobileContext.newPage();
 
-    // D11: Mobile Homepage Rendering
+    // D12: Mobile Dashboard Rendering & Zero Overflow
     {
-      await mobilePage.goto('http://localhost:3000/', { waitUntil: 'networkidle' });
+      await mobilePage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
       const ssPath = 'screenshots/14-dashboard-mobile-390x844.png';
       await mobilePage.screenshot({ path: path.join(ARTIFACTS_DIR, ssPath) });
 
       const headingVisible = await mobilePage.locator('h1').isVisible();
-      const kpisVisible = await mobilePage.locator('text=Eligible Omaha Parcels').isVisible();
-      const previewsVisible = await mobilePage.locator('text=Douglas County Parcel Previews').isVisible();
+      const kpisVisible = await mobilePage
+        .locator('text=Eligible Omaha Parcels')
+        .isVisible();
+      const previewsVisible = await mobilePage
+        .locator('text=Douglas County Parcel Previews')
+        .isVisible();
+      const mobileAdminTab = await mobilePage
+        .locator('nav[aria-label="Mobile Navigation"] a[href="/admin"]')
+        .count();
+      const noOverflow = await mobilePage.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth
+      );
 
-      const pass = headingVisible && kpisVisible && previewsVisible;
-      record('D11', 'Mobile Dashboard Layout (390x844)', pass ? 'PASS' : 'FAIL', `All sections stack responsively`, ssPath);
+      const pass =
+        headingVisible &&
+        kpisVisible &&
+        previewsVisible &&
+        mobileAdminTab === 0 &&
+        noOverflow;
+      record(
+        'D12',
+        'Mobile Dashboard Layout (390x844) & Zero Horizontal Overflow',
+        pass ? 'PASS' : 'FAIL',
+        `noOverflow=${noOverflow}, mobileAdminTab=${mobileAdminTab}`,
+        ssPath
+      );
     }
 
-    // D12: Mobile /saved Rendering
+    // D13: Mobile /saved Rendering
     {
-      await mobilePage.goto('http://localhost:3000/saved', { waitUntil: 'networkidle' });
+      await mobilePage.goto(`${baseUrl}/saved`, { waitUntil: 'networkidle' });
       const ssPath = 'screenshots/15-saved-mobile-390x844.png';
       await mobilePage.screenshot({ path: path.join(ARTIFACTS_DIR, ssPath) });
 
-      const comingSoonVisible = await mobilePage.locator('h3:has-text("Saved Lead Pipeline — Coming in Next Phase")').isVisible();
-      record('D12', 'Mobile /saved Layout (390x844)', comingSoonVisible ? 'PASS' : 'FAIL', `Notice cards legible without horizontal overflow`, ssPath);
+      const noticeVisible = await mobilePage
+        .locator('h2:has-text("Personal Saved Lists Are Planned for a Future Phase")')
+        .isVisible();
+      const noOverflow = await mobilePage.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth
+      );
+      record(
+        'D13',
+        'Mobile /saved Layout (390x844)',
+        noticeVisible && noOverflow ? 'PASS' : 'FAIL',
+        `noticeVisible=${noticeVisible}, noOverflow=${noOverflow}`,
+        ssPath
+      );
+    }
+
+    // D14: Ultra-narrow Mobile Dashboard (320x568)
+    {
+      await mobilePage.setViewportSize({ width: 320, height: 568 });
+      await mobilePage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+      const noOverflow = await mobilePage.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth
+      );
+      record(
+        'D14',
+        'Ultra-Narrow Mobile Dashboard (320x568) Zero Overflow',
+        noOverflow && consoleErrors.length === 0 ? 'PASS' : 'FAIL',
+        `noOverflow=${noOverflow}, consoleErrors=${consoleErrors.length}`
+      );
     }
 
     await mobileContext.close();
-
   } finally {
     await browser.close();
   }
 
-  // Write JSON report
-  fs.writeFileSync(path.join(ARTIFACTS_DIR, 'stage11e-playwright-report.json'), JSON.stringify(report, null, 2), 'utf-8');
+  fs.writeFileSync(
+    path.join(ARTIFACTS_DIR, 'stage18-dashboard-playwright-report.json'),
+    JSON.stringify(report, null, 2),
+    'utf-8'
+  );
 
   console.log('\n======================================================');
-  const passed = report.filter(r => r.status === 'PASS').length;
-  console.log(`STAGE 11E ACCEPTANCE SUMMARY: ${passed}/${report.length} TESTS PASSED`);
+  const passed = report.filter((r) => r.status === 'PASS').length;
+  const failed = report.filter((r) => r.status === 'FAIL').length;
+  console.log(`DASHBOARD ACCEPTANCE SUMMARY: ${passed}/${report.length} TESTS PASSED (${failed} FAILED)`);
   console.log(`SCREENSHOTS SAVED: ${SCREENSHOTS_DIR}`);
   console.log('======================================================\n');
+
+  if (failed > 0) {
+    process.exit(1);
+  }
 }
 
-runStage11EBrowserSuite().catch(err => {
-  console.error('Stage 11E browser tests failed:', err);
+runDashboardAcceptanceSuite().catch((err) => {
+  console.error('Dashboard acceptance tests failed:', err);
   process.exit(1);
 });

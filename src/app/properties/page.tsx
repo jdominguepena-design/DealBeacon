@@ -5,32 +5,28 @@ import {
   EligiblePropertyFilterParams,
   CodeEnforcementFilterMode,
   PaginationMeta,
+  RealPropertySummaryDTO,
 } from '@/lib/repositories/property-repository';
 import { PropertyTable } from '@/components/properties/PropertyTable';
-import { PropertyFilters } from '@/components/properties/PropertyFilters';
-import { Building2, ChevronLeft, ChevronRight, ShieldCheck, Info } from 'lucide-react';
+import {
+  PropertyFilters,
+  MobileDiscoveryToolbar,
+} from '@/components/properties/PropertyFilters';
+import { ActiveFiltersBar } from '@/components/properties/ActiveFiltersBar';
+import { DataNoticePopover } from '@/components/ui/DataNoticePopover';
+import {
+  buildActiveFilterChips,
+  buildDiscoveryUrl,
+  DiscoveryFilterParams,
+  getPaginationWindow,
+} from '@/lib/properties/filter-helpers';
+import { formatShortDate } from '@/lib/code-enforcement/freshness';
+import { AlertCircle, ChevronLeft, ChevronRight } from 'lucide-react';
 
 export const dynamic = 'force-dynamic';
 
 interface PropertiesPageProps {
-  searchParams: Promise<{
-    page?: string;
-    query?: string;
-    propertyType?: string;
-    hasBuilding?: string;
-    minYearBuilt?: string;
-    maxYearBuilt?: string;
-    corporateStatus?: string;
-    absenteeStatus?: string;
-    hasAuthoritativeAddress?: string;
-    hasTaxSaleRecord?: string;
-    hasPropertyConditionComplaint?: string;
-    codeEnforcementFilter?: string;
-    hasLatestActiveFeedVacancy?: string;
-    hasLatestActiveFeedDemoOrder?: string;
-    hasHistoricalOnlyVacancy?: string;
-    hasHistoricalOnlyDemoOrder?: string;
-  }>;
+  searchParams: Promise<DiscoveryFilterParams & { page?: string }>;
 }
 
 export default async function PropertiesPage({ searchParams }: PropertiesPageProps) {
@@ -125,7 +121,10 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
     repositoryFilters.hasHistoricalOnlyDemoOrder = true;
   }
 
-  let propertiesResult: { properties: any[]; meta: PaginationMeta } | null = null;
+  let propertiesResult: {
+    properties: RealPropertySummaryDTO[];
+    meta: PaginationMeta;
+  } | null = null;
   let fetchError: string | null = null;
 
   try {
@@ -133,35 +132,16 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
       page: isNaN(page) ? 1 : page,
       pageSize,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('Failed to fetch real properties from Neon DEV repository:', err);
-    fetchError = err?.message || 'Database connection error. Unable to load public records.';
+    fetchError =
+      err instanceof Error
+        ? err.message
+        : 'Database connection error. Unable to load public records.';
   }
 
-  // Helper to build URL with page transitions preserving active filters
-  const buildPageUrl = (targetPage: number) => {
-    const search = new URLSearchParams();
-    if (params.query) search.set('query', params.query);
-    if (params.propertyType) search.set('propertyType', params.propertyType);
-    if (params.hasBuilding) search.set('hasBuilding', params.hasBuilding);
-    if (params.hasAuthoritativeAddress) search.set('hasAuthoritativeAddress', params.hasAuthoritativeAddress);
-    if (params.minYearBuilt) search.set('minYearBuilt', params.minYearBuilt);
-    if (params.maxYearBuilt) search.set('maxYearBuilt', params.maxYearBuilt);
-    if (params.corporateStatus) search.set('corporateStatus', params.corporateStatus);
-    if (params.absenteeStatus) search.set('absenteeStatus', params.absenteeStatus);
-    if (params.hasTaxSaleRecord) search.set('hasTaxSaleRecord', params.hasTaxSaleRecord);
-    if (params.hasPropertyConditionComplaint) search.set('hasPropertyConditionComplaint', params.hasPropertyConditionComplaint);
-    if (params.codeEnforcementFilter) search.set('codeEnforcementFilter', params.codeEnforcementFilter);
-    if (params.hasLatestActiveFeedVacancy) search.set('hasLatestActiveFeedVacancy', params.hasLatestActiveFeedVacancy);
-    if (params.hasLatestActiveFeedDemoOrder) search.set('hasLatestActiveFeedDemoOrder', params.hasLatestActiveFeedDemoOrder);
-    if (params.hasHistoricalOnlyVacancy) search.set('hasHistoricalOnlyVacancy', params.hasHistoricalOnlyVacancy);
-    if (params.hasHistoricalOnlyDemoOrder) search.set('hasHistoricalOnlyDemoOrder', params.hasHistoricalOnlyDemoOrder);
-    search.set('page', targetPage.toString());
-    return `/properties?${search.toString()}`;
-  };
-
   const properties = propertiesResult?.properties ?? [];
-  const meta = propertiesResult?.meta ?? {
+  const meta: PaginationMeta = propertiesResult?.meta ?? {
     page: 1,
     pageSize,
     totalRecords: 0,
@@ -170,105 +150,201 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
     hasNextPage: false,
   };
 
+  // Extract active-feed publisher freshness context from returned DTOs without additional DB queries
+  const activeFeedSummary = properties.find(
+    (p) => p.codeEnforcementSummary?.hasLatestActiveFeedCase
+  )?.codeEnforcementSummary;
+
+  const freshnessContext = activeFeedSummary
+    ? {
+        hasStaleActiveFeed: activeFeedSummary.publisherFreshnessState === 'STALE',
+        publisherDateFormatted: formatShortDate(
+          activeFeedSummary.publisherLayerLastEditAt ||
+            activeFeedSummary.latestPublisherUpdateAt
+        ),
+        daysSinceUpdate: activeFeedSummary.daysSincePublisherUpdate,
+      }
+    : null;
+
+  const activeChips = buildActiveFilterChips(params);
+  const hasActiveFilters = activeChips.length > 0;
+
+  const startIdx =
+    meta.totalRecords === 0 ? 0 : (meta.page - 1) * meta.pageSize + 1;
+  const endIdx = Math.min(meta.totalRecords, meta.page * meta.pageSize);
+  const paginationWindow = getPaginationWindow(meta.page, meta.totalPages);
+
   return (
-    <div className="space-y-6">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <Building2 className="w-5 h-5 text-amber-400" />
-            <h1 className="text-2xl font-bold text-white tracking-tight">
-              Real Douglas County Public Records — Omaha Preview
-            </h1>
-          </div>
-          <p className="text-xs text-slate-400 mt-1">
-            Authoritative parcel records within the City of Omaha municipal jurisdiction sourced from Douglas County GIS and Assessor.
+    <div className="space-y-5">
+      {/* Compact Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div className="space-y-1 min-w-0">
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
+            Omaha Property Directory
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+            Authoritative parcels inside City of Omaha municipal limits · Douglas County GIS &amp; Assessor
           </p>
         </div>
 
-        <div className="text-xs text-slate-400 font-medium">
-          Showing <span className="text-amber-400 font-bold">{properties.length}</span> of{' '}
-          <span className="text-white font-bold">{meta.totalRecords.toLocaleString()}</span> eligible properties
-        </div>
-      </div>
-
-      {/* Disclaimers & Provenance Notice */}
-      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 text-xs text-slate-400 flex items-start gap-2.5">
-        <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-        <div className="space-y-1">
-          <p className="text-slate-300">
-            <strong>Public Records Notice:</strong> Property attributes, dimensions, and legal descriptions reflect official Douglas County Assessor data. Ownership entity categories (Probable Individual vs. Probable Business) are conservative algorithmic estimates based on county deed grantee strings.
-          </p>
-          <p className="text-slate-400">
-            Absentee indicators represent mailing address discrepancy from parcel situs. Unmatched mailing addresses are marked as unknown and are not presumed owner-occupied.
-          </p>
-        </div>
-      </div>
-
-      {/* Multi-Signal Filters */}
-      <PropertyFilters currentFilters={params} />
-
-      {/* Error State */}
-      {fetchError && (
-        <div className="bg-rose-950/60 border border-rose-800/80 rounded-xl p-6 text-center space-y-2">
-          <h3 className="text-sm font-bold text-rose-300">Database Connection Error</h3>
-          <p className="text-xs text-rose-200/80 max-w-md mx-auto">
-            {fetchError}
-          </p>
-          <p className="text-[11px] text-slate-400">
-            Real Neon DEV records could not be retrieved. In accordance with data truth invariants, synthetic fallback data is disabled.
-          </p>
-        </div>
-      )}
-
-      {/* Property Table */}
-      {!fetchError && (
-        <PropertyTable
-          properties={properties}
-          activeCodeEnforcementFilter={params.codeEnforcementFilter}
-        />
-      )}
-
-      {/* Pagination Controls */}
-      {!fetchError && meta.totalPages > 1 && (
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
-          <div className="text-xs text-slate-400">
-            Page <strong className="text-white">{meta.page}</strong> of <strong className="text-white">{meta.totalPages}</strong> (25 records per page)
-          </div>
-
-          <div className="flex items-center gap-2">
-            {meta.hasPreviousPage ? (
-              <Link
-                href={buildPageUrl(meta.page - 1)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-xs font-semibold text-slate-200 hover:text-white transition"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                <span>Previous</span>
-              </Link>
-            ) : (
-              <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-950/50 border border-slate-900 text-xs font-semibold text-slate-600 cursor-not-allowed">
-                <ChevronLeft className="w-3.5 h-3.5" />
-                <span>Previous</span>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div
+            className="text-xs text-slate-600 font-medium tabular-nums"
+            aria-live="polite"
+          >
+            {meta.totalRecords === 0 ? (
+              <span>
+                Showing <strong className="text-slate-900">0</strong> matching parcels
               </span>
-            )}
-
-            {meta.hasNextPage ? (
-              <Link
-                href={buildPageUrl(meta.page + 1)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-xs font-semibold text-slate-200 hover:text-white transition"
-              >
-                <span>Next</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </Link>
             ) : (
-              <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-950/50 border border-slate-900 text-xs font-semibold text-slate-600 cursor-not-allowed">
-                <span>Next</span>
-                <ChevronRight className="w-3.5 h-3.5" />
+              <span>
+                Showing{' '}
+                <strong className="text-brand-navy">
+                  {startIdx.toLocaleString()}–{endIdx.toLocaleString()}
+                </strong>{' '}
+                of{' '}
+                <strong className="text-slate-900">
+                  {meta.totalRecords.toLocaleString()}
+                </strong>{' '}
+                parcels
               </span>
             )}
           </div>
+          <DataNoticePopover label="Data Notice" align="right" />
         </div>
-      )}
+      </div>
+
+      {/* Mobile & Tablet Search + Filter Drawer Trigger (<lg) */}
+      <MobileDiscoveryToolbar currentFilters={params} />
+
+      {/* Desktop Two-Column Workspace: 280px Left Filter Rail + Flexible Results Column */}
+      <div className="lg:grid lg:grid-cols-[280px_minmax(0,1fr)] lg:gap-6 items-start">
+        <PropertyFilters currentFilters={params} />
+
+        <div className="min-w-0 space-y-4">
+          {/* Active Removable Filter Chips & Contextual Freshness Warnings */}
+          <ActiveFiltersBar
+            currentFilters={params}
+            freshnessContext={freshnessContext}
+          />
+
+          {/* Error State */}
+          {fetchError && (
+            <div
+              role="alert"
+              className="bg-rose-50 border border-rose-200 rounded-xl p-6 text-center space-y-2"
+            >
+              <AlertCircle
+                className="w-6 h-6 text-rose-700 mx-auto"
+                aria-hidden="true"
+              />
+              <h2 className="text-sm font-semibold text-rose-900">
+                Database Connection Error
+              </h2>
+              <p className="text-xs text-rose-800 max-w-md mx-auto">
+                {fetchError}
+              </p>
+              <p className="text-[11px] text-slate-600">
+                Real Douglas County records could not be retrieved. In accordance with data truth invariants, synthetic fallback data is disabled.
+              </p>
+            </div>
+          )}
+
+          {/* Property Table (md+) & Mobile Property Cards (<md) */}
+          {!fetchError && (
+            <PropertyTable
+              properties={properties}
+              activeCodeEnforcementFilter={params.codeEnforcementFilter}
+              hasActiveFilters={hasActiveFilters}
+            />
+          )}
+
+          {/* Pagination Controls */}
+          {!fetchError && meta.totalPages > 1 && (
+            <nav
+              aria-label="Property directory pagination"
+              className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1 bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+            >
+              <div className="text-xs text-slate-600 tabular-nums">
+                Page <strong className="text-slate-900">{meta.page}</strong> of{' '}
+                <strong className="text-slate-900">
+                  {meta.totalPages.toLocaleString()}
+                </strong>{' '}
+                <span className="text-slate-500">(25 per page)</span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {meta.hasPreviousPage ? (
+                  <Link
+                    href={buildDiscoveryUrl(params, { page: meta.page - 1 })}
+                    className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 hover:text-slate-900 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Previous</span>
+                  </Link>
+                ) : (
+                  <span
+                    aria-disabled="true"
+                    className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-400 cursor-not-allowed"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Previous</span>
+                  </span>
+                )}
+
+                {/* Numbered Page Buttons on sm+ */}
+                <div className="hidden sm:flex items-center gap-1">
+                  {paginationWindow.map((entry, idx) =>
+                    entry === 'ellipsis' ? (
+                      <span
+                        key={`ellipsis-${idx}`}
+                        className="px-2 text-xs text-slate-500 select-none"
+                        aria-hidden="true"
+                      >
+                        …
+                      </span>
+                    ) : entry === meta.page ? (
+                      <span
+                        key={entry}
+                        aria-current="page"
+                        className="inline-flex items-center justify-center min-w-[34px] h-9 px-2 rounded-lg bg-brand-navy text-white text-xs font-semibold tabular-nums"
+                      >
+                        {entry}
+                      </span>
+                    ) : (
+                      <Link
+                        key={entry}
+                        href={buildDiscoveryUrl(params, { page: entry })}
+                        className="inline-flex items-center justify-center min-w-[34px] h-9 px-2 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-medium text-slate-700 hover:text-slate-900 tabular-nums transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                      >
+                        {entry}
+                      </Link>
+                    )
+                  )}
+                </div>
+
+                {meta.hasNextPage ? (
+                  <Link
+                    href={buildDiscoveryUrl(params, { page: meta.page + 1 })}
+                    className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 hover:text-slate-900 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                  >
+                    <span>Next</span>
+                    <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </Link>
+                ) : (
+                  <span
+                    aria-disabled="true"
+                    className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-400 cursor-not-allowed"
+                  >
+                    <span>Next</span>
+                    <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </span>
+                )}
+              </div>
+            </nav>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

@@ -3,7 +3,10 @@ import { getDashboardMetrics } from '@/lib/repositories/property-repository';
 import { KPIStats } from '@/components/dashboard/KPIStats';
 import { RealPropertyPreviewFeed } from '@/components/dashboard/RealPropertyPreviewFeed';
 import { PropertyTypeDistribution } from '@/components/dashboard/PropertyTypeDistribution';
-import { Building2, Compass, ShieldCheck, ArrowRight, Info, Search } from 'lucide-react';
+import { HeroSearchForm } from '@/components/dashboard/HeroSearchForm';
+import { DataNoticePopover } from '@/components/ui/DataNoticePopover';
+import { ExpandableNotice } from '@/components/ui/ExpandableNotice';
+import { ArrowRight, Building2, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 
 export const dynamic = 'force-dynamic';
@@ -13,52 +16,49 @@ export default async function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      {/* Real Omaha Market Header */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-900 to-slate-950 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
-        <div className="space-y-2">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/30 text-xs font-bold tracking-wide uppercase">
-              <Building2 className="w-3 h-3 text-amber-400" />
-              Douglas County Public Records
-            </span>
-            <span className="text-xs text-slate-400">Omaha Jurisdiction</span>
+      {/* Clean Light Hero with Direct Omaha Public-Record Search */}
+      <section className="bg-white border border-slate-200 border-t-[3px] border-t-brand-navy rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5 sm:p-7 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="space-y-2 max-w-3xl">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 text-brand-navy border border-slate-200 text-xs font-semibold">
+                <Building2 className="w-3.5 h-3.5 text-brand-navy" aria-hidden="true" />
+                <span>Douglas County Public Records</span>
+              </span>
+              <span className="text-xs font-medium text-slate-600">
+                City of Omaha Municipal Jurisdiction · Free Access
+              </span>
+            </div>
+
+            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+              Omaha Public Property Records
+            </h1>
+
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Explore{' '}
+              <strong className="font-semibold text-slate-900 tabular-nums">
+                {metrics.totalEligible.toLocaleString()} verified Omaha parcels
+              </strong>{' '}
+              sourced from Douglas County Assessor, GIS, Treasurer tax-sale snapshots, and City of Omaha municipal datasets.
+            </p>
           </div>
 
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-            Omaha Property Intelligence Overview
-          </h1>
-
-          <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
-            DealBeacon indexes <span className="text-amber-400 font-semibold">{metrics.totalEligible.toLocaleString()} verified Omaha parcels</span> sourced directly from Douglas County GIS and County Assessor records.
-          </p>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <DataNoticePopover label="Data & Source Notice" align="right" />
+            <Link
+              href="/properties"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 text-brand-navy border border-slate-200 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+            >
+              <span>Browse Directory</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </Link>
+          </div>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
-          <Link
-            href="/properties"
-            className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition shadow-lg shadow-amber-500/20 flex items-center gap-2"
-          >
-            <Search className="w-4 h-4" />
-            <span>Explore Public Records ({metrics.totalEligible.toLocaleString()})</span>
-            <ArrowRight className="w-4 h-4" />
-          </Link>
-        </div>
-      </div>
+        <HeroSearchForm />
+      </section>
 
-      {/* Public Records Disclaimers & Provenance Notice */}
-      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 text-xs text-slate-400 flex items-start gap-2.5">
-        <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-        <div className="space-y-1">
-          <p className="text-slate-300">
-            <strong>Public Records Provenance:</strong> Parcel geometries, property types, improvements, and grantee names are sourced from official Douglas County Assessor and GIS datasets. Boundary filtering is applied using geographic municipal limits.
-          </p>
-          <p className="text-slate-400">
-            Corporate entity classifications and absentee statuses are algorithmic estimates derived from public deed and mailing records; they do not represent certified title determinations. Unassigned parcels display official Douglas County PINs.
-          </p>
-        </div>
-      </div>
-
-      {/* Top Level Metric KPIs */}
+      {/* Top-Level Public Record KPI Summary Grid */}
       <KPIStats
         stats={{
           totalEligible: metrics.totalEligible,
@@ -70,21 +70,41 @@ export default async function DashboardPage() {
         }}
       />
 
-      {/* Main Grid: Previews & Class Distribution */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 space-y-6">
+      {/* Main Content Grid: Featured Omaha Parcels (8 cols) + Class Distribution & Provenance (4 cols) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-8">
           <RealPropertyPreviewFeed
             properties={metrics.recentPreviewProperties}
+            totalEligible={metrics.totalEligible}
           />
         </div>
 
-        <div className="space-y-6">
+        <div className="lg:col-span-4 space-y-6">
           <PropertyTypeDistribution
             distribution={metrics.propertyTypeDistribution}
           />
+
+          <ExpandableNotice
+            title="Public Records & Provenance Policy"
+            summary="How DealBeacon separates official, historical, stale, and unverified records."
+            icon={<ShieldCheck className="w-4 h-4 text-emerald-700" />}
+            defaultOpen={false}
+          >
+            <p>
+              <strong className="text-slate-900">Assessor &amp; GIS Parcels:</strong>{' '}
+              Dimensions, classifications, and deed grantee names come directly from Douglas County public layers and are restricted to parcels inside Omaha municipal boundaries. Entity and absentee labels are algorithmic estimates, not certified title determinations.
+            </p>
+            <p>
+              <strong className="text-slate-900">Code Enforcement Freshness:</strong>{' '}
+              Cases observed in Omaha&apos;s latest imported active feed are labeled separately from static 2024 historical extracts and stale publisher snapshots. Always verify current enforcement status on the official City of Omaha Permits Portal.
+            </p>
+            <p>
+              <strong className="text-slate-900">Unverified 311 &amp; Tax-Sale Snapshots:</strong>{' '}
+              Omaha 311 citizen Hotline complaints are unverified citizen requests — never official code violations. Annual tax-sale records reflect historical listing snapshots rather than active foreclosure.
+            </p>
+          </ExpandableNotice>
         </div>
       </div>
     </div>
   );
 }
-

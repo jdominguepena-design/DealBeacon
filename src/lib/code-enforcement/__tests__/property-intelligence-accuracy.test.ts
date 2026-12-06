@@ -20,10 +20,24 @@ import {
   mapHotlineReports,
 } from '@/lib/repositories/property-repository';
 import {
+  formatDisplayPropertyType,
+  formatPercentageOneDecimal,
   normalizeSearchQuery,
   SEARCH_DEBOUNCE_MS,
+  shouldShowAdminNavigation,
   shouldShowDevRoleSwitcher,
 } from '@/lib/ui-helpers';
+import {
+  getRenderableProfileSections,
+  PROPERTY_PROFILE_SECTIONS,
+} from '@/lib/property-profile/sections';
+import {
+  buildActiveFilterChips,
+  buildDiscoveryUrl,
+  countActiveDrawerFilters,
+  getPaginationWindow,
+} from '@/lib/properties/filter-helpers';
+import { buildPublicRecordTimeline } from '@/lib/timeline/public-record-timeline';
 
 const REF_DATE = new Date('2026-12-04T06:00:00.000Z');
 
@@ -48,7 +62,7 @@ function makeViolation(overrides: Partial<CodeViolationDTO>): CodeViolationDTO {
     id: overrides.id ?? 'cv-1',
     propertyId: overrides.propertyId ?? 'prop-1',
     caseNumber: overrides.caseNumber ?? 'CASE-24-00001',
-    violationDate: overrides.violationDate ?? '2024-03-10T00:00:00.000Z',
+    violationDate: 'violationDate' in overrides ? (overrides.violationDate ?? null) : '2024-03-10T00:00:00.000Z',
     violationType: overrides.violationType ?? 'HOUSING_CODE_INSPECTION',
     severity: overrides.severity ?? 'MEDIUM',
     status: overrides.status ?? 'Active Violation',
@@ -66,6 +80,8 @@ function makeViolation(overrides: Partial<CodeViolationDTO>): CodeViolationDTO {
     hasDemoOrder: overrides.hasDemoOrder ?? false,
     demoIssuedDate: overrides.demoIssuedDate ?? null,
     openedDate: 'openedDate' in overrides ? overrides.openedDate : '2024-03-10T00:00:00.000Z',
+    initialInspectionDate: 'initialInspectionDate' in overrides ? overrides.initialInspectionDate : null,
+    lastReInspectionDate: 'lastReInspectionDate' in overrides ? overrides.lastReInspectionDate : null,
     lastUpdatedSource: 'lastUpdatedSource' in overrides ? overrides.lastUpdatedSource : '2024-05-12T00:00:00.000Z',
     accelaUrl: overrides.accelaUrl ?? 'https://permits.cityofomaha.org/case',
     latestSourceRecordId: overrides.latestSourceRecordId ?? 'src-1',
@@ -1100,8 +1116,180 @@ function runStage17nTests() {
     console.log('✔ PASS 23: Dev-only role switcher fails closed in production and non-development environments');
   }
 
+  // TEST 24: Admin navigation is hidden from public production sessions and shown only for admin or local dev
+  {
+    assert.equal(shouldShowAdminNavigation('INVESTOR', 'production'), false, 'Admin nav MUST be hidden from public users in production');
+    assert.equal(shouldShowAdminNavigation(undefined, 'production'), false, 'Admin nav MUST fail closed when role undefined');
+    assert.equal(shouldShowAdminNavigation('INVESTOR', 'test'), false, 'Admin nav MUST be hidden from non-admin users in test');
+    assert.equal(shouldShowAdminNavigation('ADMIN', 'production'), true, 'Authorized ADMIN sessions may see admin nav');
+    assert.equal(shouldShowAdminNavigation('INVESTOR', 'development'), true, 'Local development context allows dev admin inspection');
+    console.log('✔ PASS 24: Admin navigation visibility strictly restricted to authorized admin sessions or local development');
+  }
+
+  // TEST 25: Dashboard formatting helpers & extensible Property Profile section manifest
+  {
+    assert.equal(formatPercentageOneDecimal(3), '3.0%');
+    assert.equal(formatPercentageOneDecimal(85.1), '85.1%');
+    assert.equal(formatPercentageOneDecimal(Number.NaN), '0.0%');
+    assert.equal(formatDisplayPropertyType('TAX_EXEMPT'), 'Tax-Exempt');
+    assert.equal(formatDisplayPropertyType('MULTI_FAMILY'), 'Multi-Family');
+    assert.equal(formatDisplayPropertyType('RESIDENTIAL'), 'Residential');
+
+    assert.equal(PROPERTY_PROFILE_SECTIONS.length, 9, 'All 9 future property profile domains must be cataloged');
+    const renderable = getRenderableProfileSections();
+    assert.ok(renderable.every((s) => s.availability === 'AVAILABLE'), 'Only backed datasets may be marked renderable');
+    assert.ok(!renderable.some((s) => s.id === 'recorded_deeds'), 'Unsupported deed PDF integration must not leak as renderable placeholder');
+    assert.ok(!renderable.some((s) => s.id === 'permits_inspections'), 'Unsupported permits integration must not leak as renderable placeholder');
+    assert.ok(!renderable.some((s) => s.id === 'liens_foreclosure'), 'Unsupported foreclosure integration must not leak as renderable placeholder');
+    assert.ok(!renderable.some((s) => s.id === 'gis_zoning'), 'Unsupported GIS/zoning integration must not leak as renderable placeholder');
+    console.log('✔ PASS 25: Percentage/property-type formatters and future Property Profile section manifest verified');
+  }
+
+  // TEST 26: Stage 18d discovery filter-chip builder, URL preservation, and pagination window
+  {
+    const chips = buildActiveFilterChips({
+      query: '  0117360001 ',
+      propertyType: 'RESIDENTIAL',
+      codeEnforcementFilter: 'LATEST_ACTIVE_FEED',
+      hasLatestActiveFeedDemoOrder: 'true',
+      hasPropertyConditionComplaint: 'true',
+      hasTaxSaleRecord: 'true',
+      hasAuthoritativeAddress: 'false',
+    });
+    assert.equal(chips.length, 7);
+    assert.equal(
+      countActiveDrawerFilters({
+        query: '0117360001',
+        propertyType: 'RESIDENTIAL',
+        codeEnforcementFilter: 'LATEST_ACTIVE_FEED',
+      }),
+      2,
+      'Drawer filter count must exclude the always-visible search query'
+    );
+    assert.equal(
+      buildDiscoveryUrl(
+        {
+          query: '4424 N 132 ST',
+          codeEnforcementFilter: 'LATEST_ACTIVE_FEED',
+          hasTaxSaleRecord: 'true',
+        },
+        { hasTaxSaleRecord: null }
+      ),
+      '/properties?query=4424+N+132+ST&codeEnforcementFilter=LATEST_ACTIVE_FEED',
+      'Removing a single chip must preserve all other filters and reset page'
+    );
+    assert.equal(
+      buildDiscoveryUrl({ codeEnforcementFilter: 'HISTORICAL_ONLY' }, { page: 3 }),
+      '/properties?codeEnforcementFilter=HISTORICAL_ONLY&page=3'
+    );
+    assert.deepEqual(getPaginationWindow(1, 5), [1, 2, 3, 4, 5]);
+    assert.deepEqual(getPaginationWindow(5, 47), [1, 'ellipsis', 4, 5, 6, 'ellipsis', 47]);
+    console.log('✔ PASS 26: Discovery filter chips, single-filter URL removal, and pagination window verified');
+  }
+
+  // TEST 27: Stage 18e real-date-only public-record timeline & undated-record isolation
+  {
+    const activeWithDates = makeViolation({
+      id: 'cv-tl-1',
+      caseNumber: 'CASE-24-01653',
+      sourceName: 'OMAHA_CODE_VIOLATIONS_ACTIVE',
+      enforcementStage: 'ACTIVE_CONFIRMED_VIOLATION',
+      activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
+      hasDemoOrder: true,
+      demoIssuedDate: '2024-06-27T00:00:00.000Z',
+      openedDate: '2024-06-21T00:00:00.000Z',
+      initialInspectionDate: '2024-06-26T00:00:00.000Z',
+      lastReInspectionDate: '2026-04-30T00:00:00.000Z',
+      lastUpdatedSource: '2026-07-27T15:45:48.000Z',
+      createdAt: '2026-12-04T06:07:12.000Z',
+    });
+
+    const undatedCitation = makeViolation({
+      id: 'cv-tl-undated',
+      caseNumber: 'CIT-22-00006',
+      sourceName: 'OMAHA_ACCELA_CODE_ENFORCEMENT',
+      enforcementStage: 'CLOSED_HISTORICAL',
+      activeFeedStatus: 'HISTORICAL_BASELINE_ONLY',
+      violationDate: null,
+      openedDate: null,
+      initialInspectionDate: null,
+      lastReInspectionDate: null,
+      complianceDate: null,
+      lastUpdatedSource: null,
+      createdAt: '2026-10-14T01:53:59.996Z', // MUST NEVER become a timeline event date
+    });
+
+    const tl = buildPublicRecordTimeline({
+      codeViolations: [activeWithDates, undatedCitation],
+      hotlineReports: [
+        {
+          id: 'hr-tl-1',
+          requestId: '701234',
+          reportCategory: 'Code/Housing Violati',
+          problemType: 'Unsecured doorway',
+          locationText: '4424 N 132 ST',
+          status: 'CLOSED',
+          recordKind: 'UNVERIFIED_COMPLAINT',
+          reportedAt: '2025-02-10T00:00:00.000Z',
+          completedAt: '2025-02-14T00:00:00.000Z',
+          sourceUrl: null,
+          sourceObjectId: 1234,
+          matchStatus: 'CONFIRMED',
+          matchConfidence: 'HIGH',
+          matchMethod: 'ADDRESS_EXACT',
+          locationAssociation: 'PARCEL_EXACT',
+          investorRelevance: 'POTENTIAL_PROPERTY_CONDITION',
+          investorRationale: null,
+          isDisputed: false,
+          disputeNotes: null,
+          disputeReason: null,
+        },
+      ],
+      taxLiens: [
+        {
+          id: 'tax-tl-1',
+          sourceName: 'DOUGLAS_COUNTY_TAX_SALE',
+          sourceObjectId: 9001,
+          sourcePin: '0117360001',
+          taxYear: '2024',
+          amountCents: 245000,
+          amountFormatted: '$2,450.00',
+          observationStatus: 'OBSERVED_IN_LISTING',
+          matchStatus: 'EXACT_PIN',
+          firstObservedAt: '2025-03-03T00:00:00.000Z',
+          lastObservedAt: '2025-03-03T00:00:00.000Z',
+        },
+      ],
+      publisherContext: STALE_PUBLISHER_CTX,
+      referenceDate: REF_DATE,
+    });
+
+    assert.ok(tl.datedEvents.length >= 7, 'Must synthesize chronological milestones across code, 311, and tax-sale');
+    assert.equal(tl.undatedEvents.length, 1, 'Undated citation must be isolated in undatedEvents');
+    assert.equal(tl.undatedEvents[0].referenceId, 'CIT-22-00006');
+    assert.equal(tl.undatedEvents[0].dateStatus, 'DATE_UNKNOWN');
+    assert.equal(tl.undatedEvents[0].eventDate, null, 'Must NEVER substitute createdAt for missing official date');
+    assert.ok(
+      tl.datedEvents.every((e) => e.referenceId !== 'CIT-22-00006'),
+      'Undated citation must not leak into datedEvents with ingestion date'
+    );
+    // Verify strictly descending chronological sort
+    for (let i = 1; i < tl.datedEvents.length; i++) {
+      const prev = new Date(tl.datedEvents[i - 1].eventDate!).getTime();
+      const curr = new Date(tl.datedEvents[i].eventDate!).getTime();
+      assert.ok(prev >= curr, 'Dated timeline events must be sorted newest first');
+    }
+    const hotlineEvt = tl.datedEvents.find((e) => e.sourceCategory === 'HOTLINE_311');
+    assert.ok(hotlineEvt && hotlineEvt.provenanceTag === 'Unverified Citizen Input');
+
+    const deedsSpec = PROPERTY_PROFILE_SECTIONS.find((s) => s.id === 'recorded_deeds');
+    assert.equal(deedsSpec?.supportsEmbeddedDocuments, true, 'Future deed PDF section must reserve document viewer capability');
+    assert.equal(deedsSpec?.availability, 'PLANNED_UNSUPPORTED', 'Deed PDF section must remain unrendered until county access verified');
+    console.log('✔ PASS 27: Real-date-only public-record timeline, undated isolation, and deed-PDF manifest slot verified');
+  }
+
   console.log('\n========================================================================');
-  console.log('  ALL 23 STAGE 17N / 17R PROPERTY INTELLIGENCE TESTS PASSED!            ');
+  console.log('  ALL 27 STAGE 17N / 17R / 18B / 18D / 18E PROPERTY TESTS PASSED!       ');
   console.log('========================================================================\n');
 }
 

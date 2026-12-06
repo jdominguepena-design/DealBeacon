@@ -5,25 +5,27 @@ import { getEligiblePropertyById } from '@/lib/repositories/property-repository'
 import {
   ArrowLeft,
   Building,
-  Building2,
   ExternalLink,
-  MapPin,
-  Calendar,
   Layers,
-  Ruler,
-  Landmark,
-  Briefcase,
-  User,
-  HelpCircle,
-  ShieldCheck,
-  Info,
-  Clock,
-  Database,
-  CheckCircle2,
+  ChevronRight,
 } from 'lucide-react';
 import { HotlineReportsCard } from '@/components/detail/HotlineReportsCard';
 import { TaxLiensCard } from '@/components/detail/TaxLiensCard';
 import { CodeViolationsCard } from '@/components/detail/CodeViolationsCard';
+import { CopyPinButton } from '@/components/detail/CopyPinButton';
+import { PropertyTimelineRail } from '@/components/detail/PropertyTimelineRail';
+import { SectionCard, SectionCardHeader } from '@/components/ui/SectionCard';
+import {
+  AbsenteeStatusBadge,
+  CodeEnforcementProvenanceBadge,
+  OmahaJurisdictionBadge,
+  OwnerClassificationBadge,
+  TaxSaleSnapshotBadge,
+  UnverifiedHotlineBadge,
+} from '@/components/ui/ProvenanceBadge';
+import { formatDisplayPropertyType } from '@/lib/ui-helpers';
+import { buildPublicRecordTimeline } from '@/lib/timeline/public-record-timeline';
+import { getRenderableProfileSections } from '@/lib/property-profile/sections';
 
 export const dynamic = 'force-dynamic';
 
@@ -31,7 +33,9 @@ interface PropertyDetailPageProps {
   params: Promise<{ id: string }>;
 }
 
-export default async function PropertyDetailPage({ params }: PropertyDetailPageProps) {
+export default async function PropertyDetailPage({
+  params,
+}: PropertyDetailPageProps) {
   const { id } = await params;
 
   let property = null;
@@ -51,58 +55,98 @@ export default async function PropertyDetailPage({ params }: PropertyDetailPageP
   const provenance = property.provenanceDetail;
   const hasAuthoritativeAddress = property.hasAuthoritativeAddress;
 
+  const timeline = buildPublicRecordTimeline({
+    codeViolations: property.codeViolations,
+    hotlineReports: property.hotlineReports,
+    taxLiens: property.taxLiens,
+    publisherContext: property.codeEnforcementPublisherContext,
+  });
+
+  const portalLinks = Array.from(
+    new Map(
+      (property.codeViolations || [])
+        .filter((v): v is typeof v & { accelaUrl: string } => Boolean(v.accelaUrl))
+        .map((v) => [v.caseNumber, { caseNumber: v.caseNumber, url: v.accelaUrl }])
+    ).values()
+  );
+
+  // Only render anchor jumps for sections backed by live ingested datasets (no empty future sections shown publicly)
+  const availableSections = getRenderableProfileSections();
+
   return (
-    <div className="space-y-6 max-w-5xl mx-auto">
-      {/* Navigation Breadcrumb */}
-      <div className="flex items-center justify-between">
+    <div className="space-y-6">
+      {/* Breadcrumb & Section Quick-Jump Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <Link
           href="/properties"
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-400 hover:text-white transition"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-brand-navy transition rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 self-start"
         >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Back to Property Intelligence Listing</span>
+          <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>Back to Omaha Property Directory</span>
         </Link>
+
+        <nav
+          aria-label="Property Profile Sections"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {availableSections.map((sec) => (
+            <a
+              key={sec.id}
+              href={`#${sec.anchorId}`}
+              className="px-2.5 py-1 rounded-md bg-white hover:bg-slate-100 text-slate-700 hover:text-brand-navy border border-slate-200 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+            >
+              {sec.shortLabel}
+            </a>
+          ))}
+        </nav>
       </div>
 
-      {/* Main Title Card */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-3">
+      {/* Executive Property Overview Header Card */}
+      <section
+        aria-label="Property Summary Header"
+        className="bg-white border border-slate-200 border-t-[3px] border-t-brand-navy rounded-xl p-5 sm:p-6 shadow-[0_1px_2px_rgba(15,23,42,0.04)] space-y-4"
+      >
+        {/* Top Identifier & Signal Pills */}
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-bold px-2.5 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/30">
-            {property.propertyType.replace('_', ' ')}
+          <span className="text-xs font-semibold px-2.5 py-1 rounded-md bg-slate-100 text-slate-800 border border-slate-200">
+            {formatDisplayPropertyType(property.propertyType)}
           </span>
-          <span className="text-xs font-mono text-slate-400 bg-slate-950 px-2.5 py-0.5 rounded border border-slate-800">
-            Douglas County PIN: <strong className="text-amber-300">{property.parcelId}</strong>
-          </span>
-          <span className="text-xs text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-800/80">
-            Omaha Municipal Jurisdiction
-          </span>
+          <CopyPinButton parcelId={property.parcelId} />
+          <OmahaJurisdictionBadge />
+          {property.codeEnforcementSummary?.primaryBadge && (
+            <CodeEnforcementProvenanceBadge
+              badge={property.codeEnforcementSummary.primaryBadge}
+            />
+          )}
+          {property.hasTaxSaleRecord && <TaxSaleSnapshotBadge />}
+          {property.hasPropertyConditionComplaint && <UnverifiedHotlineBadge />}
         </div>
 
+        {/* Address Title & Authoritative County Action Links */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
+          <div className="min-w-0">
+            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight break-words">
               {hasAuthoritativeAddress ? (
                 property.address
               ) : (
-                <span className="italic text-slate-400">Address not assigned</span>
+                <span className="italic text-slate-500">Address not assigned</span>
               )}
             </h1>
-            <p className="text-xs text-slate-400 mt-1">
-              {property.city}, {property.state} {property.zip || ''}
+            <p className="text-xs sm:text-sm text-slate-600 mt-1">
+              {property.city}, {property.state} {property.zip || ''} · Douglas County
             </p>
           </div>
 
-          {/* Official County Action Links */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             {property.assessorUrl && (
               <a
                 href={property.assessorUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition shadow-lg shadow-amber-500/20"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-brand-navy hover:bg-brand-navy-hover text-white font-semibold text-xs transition shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
               >
                 <span>County Assessor Beacon</span>
-                <ExternalLink className="w-3.5 h-3.5" />
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               </a>
             )}
             {property.treasurerUrl && (
@@ -110,250 +154,249 @@ export default async function PropertyDetailPage({ params }: PropertyDetailPageP
                 href={property.treasurerUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 text-slate-300 hover:text-white font-semibold text-xs transition"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 font-semibold text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
               >
                 <span>Treasurer Tax Info</span>
-                <ExternalLink className="w-3.5 h-3.5" />
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               </a>
             )}
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* Two Column Grid: Sourced Specs & Ownership Intelligence */}
+      {/* Equal-Height 2-Column Core Fact Grid: Parcel Specs & Ownership Record */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Physical & Assessor Characteristics */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-            <h2 className="text-sm font-bold text-white flex items-center gap-2">
-              <Building className="w-4 h-4 text-amber-400" />
-              <span>Physical Attributes & Class</span>
-            </h2>
-            <span className="text-[11px] text-slate-400">Douglas County GIS</span>
-          </div>
+        {/* Section 1: Parcel & Building Information */}
+        <SectionCard id="overview" className="flex flex-col">
+          <SectionCardHeader
+            title="Parcel & Building Information"
+            subtitle="Authoritative Douglas County Assessor and GIS layer attributes."
+            icon={<Building className="w-4 h-4" aria-hidden="true" />}
+            headingAs="h2"
+          />
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
-              <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">
-                Building Area
-              </span>
-              <div className="text-base font-extrabold text-white">
-                {property.squareFeet ? `${property.squareFeet.toLocaleString()} sq ft` : 'No building recorded'}
+          <div className="p-4 sm:p-5 space-y-4 flex-1 flex flex-col justify-between">
+            <div className="space-y-4">
+              {/* 3 Core Metric Tiles */}
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 gap-3">
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/80 space-y-0.5">
+                  <span className="text-[10px] uppercase font-semibold text-slate-500 tracking-wider block">
+                    Building Area
+                  </span>
+                  <div className="text-base font-bold text-slate-900 tabular-nums">
+                    {property.squareFeet
+                      ? `${property.squareFeet.toLocaleString()} sq ft`
+                      : 'No building'}
+                  </div>
+                  <span className="text-[11px] text-slate-500 block">
+                    {property.squareFeet ? 'Assessor record' : 'Unimproved / unlisted'}
+                  </span>
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/80 space-y-0.5">
+                  <span className="text-[10px] uppercase font-semibold text-slate-500 tracking-wider block">
+                    Year Built
+                  </span>
+                  <div className="text-base font-bold text-slate-900 tabular-nums">
+                    {property.yearBuilt ? property.yearBuilt : 'Unlisted'}
+                  </div>
+                  <span className="text-[11px] text-slate-500 block">
+                    Structure vintage
+                  </span>
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/80 space-y-0.5 min-[360px]:col-span-2 sm:col-span-1">
+                  <span className="text-[10px] uppercase font-semibold text-slate-500 tracking-wider block">
+                    Lot Area
+                  </span>
+                  <div className="text-base font-bold text-slate-900 tabular-nums">
+                    {property.lotSizeSqFt
+                      ? `${property.lotSizeSqFt.toLocaleString()} sq ft`
+                      : 'Unlisted'}
+                  </div>
+                  <span className="text-[11px] text-slate-500 block">
+                    GIS polygon area
+                  </span>
+                </div>
               </div>
-              <span className="text-[10px] text-slate-500">Sourced assessor record</span>
+
+              {/* 2x2 Key-Value Attributes */}
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-3 pt-2 border-t border-slate-200/80 text-xs">
+                <div>
+                  <dt className="text-slate-500 text-[11px] font-medium">County Class</dt>
+                  <dd className="font-semibold text-slate-900 mt-0.5">
+                    {property.countyClass || 'Unassigned'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500 text-[11px] font-medium">
+                    DCA Account Type
+                  </dt>
+                  <dd className="font-semibold text-slate-900 mt-0.5">
+                    {property.dcaAccountType || 'Unassigned'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500 text-[11px] font-medium">
+                    Assessor Condition
+                  </dt>
+                  <dd className="font-semibold text-slate-900 mt-0.5">
+                    {property.condition || 'Unlisted'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500 text-[11px] font-medium">
+                    Assessor Quality
+                  </dt>
+                  <dd className="font-semibold text-slate-900 mt-0.5">
+                    {property.quality || 'Unlisted'}
+                  </dd>
+                </div>
+              </dl>
             </div>
 
-            <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
-              <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">
-                Year Built
-              </span>
-              <div className="text-base font-extrabold text-white">
-                {property.yearBuilt ? property.yearBuilt : 'Unlisted'}
-              </div>
-              <span className="text-[10px] text-slate-500">Structure vintage</span>
-            </div>
-
-            <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1 col-span-2 sm:col-span-1">
-              <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">
-                Lot Area
-              </span>
-              <div className="text-base font-extrabold text-white">
-                {property.lotSizeSqFt ? `${property.lotSizeSqFt.toLocaleString()} sq ft` : 'Unlisted'}
-              </div>
-              <span className="text-[10px] text-slate-500">Planar polygon area</span>
-            </div>
-          </div>
-
-          {/* Additional Ratings & Legal Description */}
-          <div className="space-y-3 pt-2 text-xs border-t border-slate-800/80">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <span className="text-slate-400 block text-[11px]">County Class</span>
-                <span className="font-semibold text-slate-200">{property.countyClass || 'Unassigned'}</span>
-              </div>
-              <div>
-                <span className="text-slate-400 block text-[11px]">DCA Account Type</span>
-                <span className="font-semibold text-slate-200">{property.dcaAccountType || 'Unassigned'}</span>
-              </div>
-              <div>
-                <span className="text-slate-400 block text-[11px]">Assessor Condition</span>
-                <span className="font-semibold text-slate-200">{property.condition || 'Unlisted'}</span>
-              </div>
-              <div>
-                <span className="text-slate-400 block text-[11px]">Assessor Quality</span>
-                <span className="font-semibold text-slate-200">{property.quality || 'Unlisted'}</span>
-              </div>
-            </div>
-
+            {/* Collapsible Legal Description */}
             {property.legalDescription && (
-              <div className="pt-2 border-t border-slate-800/60">
-                <span className="text-slate-400 block text-[11px]">
-                  Legal Description (Douglas County Parcel GIS Source)
-                </span>
-                <p className="font-mono text-[11px] text-slate-300 mt-0.5 bg-slate-950 p-2 rounded border border-slate-800">
-                  {property.legalDescription}
-                </p>
-                <span className="text-[10px] text-slate-500 block mt-0.5">
-                  Extracted from Douglas County GIS parcel attribute layer; not an independently verified abstract or deed title search.
-                </span>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Ownership & Absentee Intelligence */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-            <h2 className="text-sm font-bold text-white flex items-center gap-2">
-              <Layers className="w-4 h-4 text-amber-400" />
-              <span>Ownership & Taxpayer Record</span>
-            </h2>
-            <span className="text-[11px] text-slate-400">Deed Grantee Records</span>
-          </div>
-
-          <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-2">
-            <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">
-              County Record Owner
-            </span>
-            <div className="text-base font-bold text-white">
-              {owner?.ownerName || 'Public Record Unspecified'}
-            </div>
-
-            {/* Derived Classification */}
-            <div className="pt-1">
-              {owner?.ownerClassification === 'GOVERNMENT_OR_PUBLIC' ? (
-                <span className="inline-flex items-center gap-1.5 text-xs text-indigo-300 bg-indigo-950 px-2.5 py-1 rounded border border-indigo-800">
-                  <Landmark className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>Government / Public Agency</span>
-                </span>
-              ) : owner?.ownerClassification === 'PROBABLE_BUSINESS' ? (
-                <span className="inline-flex items-center gap-1.5 text-xs text-amber-300 bg-amber-950 px-2.5 py-1 rounded border border-amber-800">
-                  <Briefcase className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Probable Business / Entity</span>
-                  <span className="text-[10px] uppercase font-bold text-amber-400/80">(Inferred)</span>
-                </span>
-              ) : owner?.ownerClassification === 'PROBABLE_INDIVIDUAL' ? (
-                <span className="inline-flex items-center gap-1.5 text-xs text-emerald-300 bg-emerald-950 px-2.5 py-1 rounded border border-emerald-800">
-                  <User className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Probable Individual</span>
-                  <span className="text-[10px] uppercase font-bold text-emerald-400/80">(Inferred)</span>
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 text-xs text-slate-400 bg-slate-950 px-2.5 py-1 rounded border border-slate-800">
-                  <HelpCircle className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Classification Unknown</span>
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Sourced Mailing Address & Absentee Determination */}
-          <div className="space-y-3 pt-2 text-xs border-t border-slate-800/80">
-            <div>
-              <span className="text-slate-400 block text-[11px]">Sourced Mailing Address</span>
-              {owner?.mailingAddress ? (
-                <div className="text-slate-200 mt-0.5 space-y-0.5">
-                  <p className="font-medium">{owner.mailingAddress}</p>
-                  <p className="text-slate-400 text-[11px]">
-                    {owner.mailingCity || ''}, {owner.mailingState || ''} {owner.mailingZip || ''}
+              <details className="pt-3 border-t border-slate-200/80 group">
+                <summary className="cursor-pointer list-none flex items-center gap-1.5 text-xs font-semibold text-brand-navy hover:text-blue-700 select-none rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600">
+                  <ChevronRight
+                    className="w-3.5 h-3.5 text-slate-500 transition-transform group-open:rotate-90 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>Legal Description (Douglas County GIS Source)</span>
+                </summary>
+                <div className="mt-2 space-y-1">
+                  <p className="font-mono text-[11px] text-slate-800 bg-slate-50 p-2.5 rounded-lg border border-slate-200 break-words leading-relaxed">
+                    {property.legalDescription}
+                  </p>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Extracted from Douglas County GIS parcel attribute layer; not an independently verified abstract or deed title search.
                   </p>
                 </div>
-              ) : (
-                <p className="text-slate-500 italic mt-0.5">Mailing address not recorded in county layer</p>
-              )}
-            </div>
+              </details>
+            )}
+          </div>
+        </SectionCard>
 
-            <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-800/60">
-              <div>
-                <span className="text-slate-400 block text-[11px]">Absentee Status</span>
-                {owner?.absenteeStatus === 'ABSENTEE' ? (
-                  <span className="text-sky-300 font-semibold block mt-0.5">
-                    Likely absentee — based on mailing records
-                  </span>
-                ) : owner?.absenteeStatus === 'OWNER_OCCUPIED' ? (
-                  <span className="text-slate-300 font-semibold block mt-0.5">
-                    Mailing address matches property
-                  </span>
-                ) : (
-                  <span className="text-slate-400 italic block mt-0.5">
-                    Not Confirmed (Unknown)
-                  </span>
-                )}
+        {/* Section 2: Ownership & Ownership Indicators */}
+        <SectionCard id="ownership" className="flex flex-col">
+          <SectionCardHeader
+            title="Ownership & Ownership Indicators"
+            subtitle="Recorded Douglas County deed grantee and estimated mailing indicators."
+            icon={<Layers className="w-4 h-4" aria-hidden="true" />}
+            headingAs="h2"
+          />
+
+          <div className="p-4 sm:p-5 space-y-4 flex-1 flex flex-col justify-between">
+            <div className="space-y-4">
+              {/* Recorded County Owner Box */}
+              <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200/80 space-y-2">
+                <span className="text-[10px] uppercase font-semibold text-slate-500 tracking-wider block">
+                  County Record Owner
+                </span>
+                <div className="text-base font-bold text-slate-900 break-words">
+                  {owner?.ownerName || 'Public Record Unspecified'}
+                </div>
+                <OwnerClassificationBadge
+                  classification={owner?.ownerClassification}
+                />
               </div>
 
-              <div>
-                <span className="text-slate-400 block text-[11px]">Out-of-State Status</span>
-                {owner?.outOfStateStatus === 'OUT_OF_STATE' ? (
-                  <span className="text-sky-300 font-semibold block mt-0.5">
-                    Out of State ({owner.mailingState || 'Outside NE'})
+              {/* Sourced Mailing Address */}
+              <div className="space-y-3 text-xs">
+                <div>
+                  <span className="text-slate-500 font-medium block text-[11px]">
+                    Sourced Mailing Address
                   </span>
-                ) : owner?.outOfStateStatus === 'IN_STATE' ? (
-                  <span className="text-slate-300 font-semibold block mt-0.5">
-                    In State (Nebraska)
-                  </span>
-                ) : (
-                  <span className="text-slate-400 italic block mt-0.5">
-                    Unconfirmed
-                  </span>
-                )}
+                  {owner?.mailingAddress ? (
+                    <div className="text-slate-900 mt-0.5 space-y-0.5">
+                      <p className="font-medium break-words">
+                        {owner.mailingAddress}
+                      </p>
+                      <p className="text-slate-600 text-[11px]">
+                        {[owner.mailingCity, owner.mailingState, owner.mailingZip]
+                          .filter(Boolean)
+                          .join(', ')}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-slate-500 italic mt-0.5">
+                      Mailing address not recorded in county layer
+                    </p>
+                  )}
+                </div>
+
+                {/* Absentee & Out-of-State Indicators */}
+                <dl className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3 pt-3 border-t border-slate-200/80">
+                  <div className="space-y-1">
+                    <dt className="text-slate-500 font-medium text-[11px]">
+                      Absentee Indicator
+                    </dt>
+                    <dd>
+                      <AbsenteeStatusBadge
+                        absenteeStatus={owner?.absenteeStatus}
+                        outOfStateStatus={owner?.outOfStateStatus}
+                      />
+                    </dd>
+                  </div>
+
+                  <div className="space-y-1">
+                    <dt className="text-slate-500 font-medium text-[11px]">
+                      Owner Mailing State
+                    </dt>
+                    <dd className="text-slate-800 font-medium">
+                      {owner?.outOfStateStatus === 'OUT_OF_STATE' ? (
+                        <span>
+                          Out of State ({owner.mailingState || 'Outside NE'})
+                        </span>
+                      ) : owner?.outOfStateStatus === 'IN_STATE' ? (
+                        <span>In State (Nebraska)</span>
+                      ) : (
+                        <span className="text-slate-500 italic">Unconfirmed</span>
+                      )}
+                    </dd>
+                  </div>
+                </dl>
               </div>
             </div>
-          </div>
-        </div>
-      </div>
 
-      {/* Public Records Intelligence: Code Violations, Hotline Reports & Delinquent Tax Liens */}
-      <div className="space-y-6">
-        <CodeViolationsCard
-          violations={property.codeViolations}
-          publisherContext={property.codeEnforcementPublisherContext}
-        />
-        <HotlineReportsCard hotlineReports={property.hotlineReports} />
-        <TaxLiensCard taxLiens={property.taxLiens} />
-      </div>
-
-      {/* Data Provenance & Methodology Notice */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-3">
-        <div className="flex items-center gap-2 pb-2 border-b border-slate-800">
-          <Database className="w-4 h-4 text-amber-400" />
-          <h2 className="text-sm font-bold text-white">Public Record Provenance & Safeguards</h2>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-          <div className="space-y-1">
-            <span className="text-slate-400 font-semibold block">Authoritative Source Layer:</span>
-            <span className="font-mono text-slate-200 block">
-              {provenance?.sourceName || 'DOUGLAS_COUNTY_ASSESSOR'}
-            </span>
-            <span className="text-[11px] text-slate-500 block">
-              Record ID: {provenance?.sourceRecordId || `PARCEL-${property.parcelId}`}
-            </span>
-          </div>
-
-          <div className="space-y-1">
-            <span className="text-slate-400 font-semibold block">Last Ingestion Run:</span>
-            <span className="text-slate-200 block flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 text-slate-400" />
-              {provenance?.ingestedAt
-                ? new Date(provenance.ingestedAt).toLocaleString('en-US', {
-                    dateStyle: 'medium',
-                    timeStyle: 'short',
-                  })
-                : 'Verified'}
-            </span>
-            <span className="text-[11px] text-emerald-400 block flex items-center gap-1">
-              <CheckCircle2 className="w-3 h-3" />
-              Status: {provenance?.matchedStatus || 'MATCHED'}
-            </span>
-          </div>
-
-          <div className="space-y-1">
-            <span className="text-slate-400 font-semibold block">Data Integrity Policy:</span>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              DealBeacon displays authoritative Douglas County public records. Fabricated distress metrics, simulated financial models, and speculative code violations are excluded.
+            <p className="pt-3 border-t border-slate-200/80 text-[11px] text-slate-500 leading-relaxed">
+              Entity categories and absentee indicators are conservative algorithmic estimates based on county deed grantee strings and tax mailing addresses — not certified title or occupancy determinations.
             </p>
           </div>
+        </SectionCard>
+      </div>
+
+      {/* Asymmetric 12-Column Public Records & Chronological History Workspace */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Primary Public Records Column (8 cols) */}
+        <div className="lg:col-span-8 space-y-6 min-w-0">
+          <CodeViolationsCard
+            violations={property.codeViolations}
+            publisherContext={property.codeEnforcementPublisherContext}
+          />
+          <HotlineReportsCard hotlineReports={property.hotlineReports} />
+          <TaxLiensCard
+            taxLiens={property.taxLiens}
+            treasurerUrl={property.treasurerUrl}
+            assessorUrl={property.assessorUrl}
+          />
         </div>
+
+        {/* Chronological Timeline & Source Provenance Side Rail (4 cols) */}
+        <aside
+          aria-label="Chronological History and Source Provenance"
+          className="lg:col-span-4 min-w-0"
+        >
+          <PropertyTimelineRail
+            timeline={timeline}
+            provenance={provenance}
+            parcelId={property.parcelId}
+            assessorUrl={property.assessorUrl}
+            treasurerUrl={property.treasurerUrl}
+            portalLinks={portalLinks}
+          />
+        </aside>
       </div>
     </div>
   );

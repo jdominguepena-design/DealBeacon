@@ -1,7 +1,10 @@
 import React from 'react';
+import Link from 'next/link';
+import { Lock, ArrowLeft } from 'lucide-react';
 import { getCurrentUser } from '@/lib/auth';
 import { getHotlineReviewDataset } from '@/lib/matching/hotline-review-service';
 import { HotlineReviewWorkspaceView } from '@/components/admin/HotlineReviewWorkspaceView';
+import { SectionCard } from '@/components/ui/SectionCard';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,17 +15,40 @@ export default async function HotlineReviewPage() {
 
   if (!isLocalDev || user.role !== 'ADMIN') {
     return (
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 max-w-xl mx-auto text-center space-y-4 my-12 shadow-2xl">
-        <div className="w-12 h-12 rounded-full bg-rose-500/10 border border-rose-500/30 flex items-center justify-center mx-auto">
-          <span className="text-rose-400 font-bold text-xl">🔒</span>
-        </div>
-        <h2 className="text-xl font-bold text-white">Administrator Access Restricted</h2>
-        <p className="text-xs text-slate-400 leading-relaxed">
-          The Hotline Candidate Review Workspace is strictly restricted to local development environments with an active <span className="font-bold text-amber-400">ADMIN</span> session role.
-        </p>
-        <p className="text-[11px] text-slate-500">
-          In production environments, this administrative route fails closed to prevent unauthorized access and protect unverified citizen complaint records.
-        </p>
+      <div className="py-6 sm:py-10">
+        <SectionCard className="max-w-xl mx-auto">
+          <div className="p-6 sm:p-8 text-center space-y-4">
+            <div className="w-12 h-12 rounded-full bg-rose-50 border border-rose-200 flex items-center justify-center mx-auto text-rose-700">
+              <Lock className="w-5 h-5" aria-hidden="true" />
+            </div>
+
+            <h1 className="text-xl font-bold text-slate-900 tracking-tight">
+              Administrator Access Restricted
+            </h1>
+
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              The Hotline Candidate Review Workspace is strictly restricted to local development environments with an active{' '}
+              <span className="font-mono font-semibold text-brand-navy bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200">
+                ADMIN
+              </span>{' '}
+              session role.
+            </p>
+
+            <p className="text-xs text-slate-500 leading-relaxed">
+              In production environments, this administrative route fails closed to prevent unauthorized access and protect unverified citizen complaint records.
+            </p>
+
+            <div className="pt-2">
+              <Link
+                href="/"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-brand-navy hover:bg-brand-navy-hover text-white text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Return to Omaha Property Records</span>
+              </Link>
+            </div>
+          </div>
+        </SectionCard>
       </div>
     );
   }
