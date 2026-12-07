@@ -134,12 +134,15 @@ export function AbsenteeStatusBadge({
   absenteeStatus?: string | null;
   outOfStateStatus?: string | null;
 }) {
-  if (absenteeStatus === 'ABSENTEE') {
+  if (
+    absenteeStatus === 'ABSENTEE' ||
+    absenteeStatus === 'LIKELY_ABSENTEE_ESTIMATED'
+  ) {
     return (
       <div className="flex flex-wrap items-center gap-1.5">
         <span
           className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-amber-50 text-amber-900 border border-amber-200 whitespace-nowrap"
-          title="Mailing address on county deed record differs from parcel situs address; algorithmic estimate."
+          title="Owner tax mailing address differs from parcel situs address; conservative algorithmic estimate, not verified occupancy."
         >
           Likely Absentee (Est.)
         </span>
@@ -152,19 +155,25 @@ export function AbsenteeStatusBadge({
     );
   }
 
-  if (absenteeStatus === 'OWNER_OCCUPIED') {
+  if (
+    absenteeStatus === 'OWNER_OCCUPIED' ||
+    absenteeStatus === 'OWNER_OCCUPIED_ESTIMATED'
+  ) {
     return (
       <span
         className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200 whitespace-nowrap"
-        title="County mailing address matches parcel situs address."
+        title="County mailing address strictly matches residential situs for an individual owner; algorithmic estimate, not verified occupancy."
       >
-        Matches Situs
+        Owner-Occupied (Est.)
       </span>
     );
   }
 
   return (
-    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap">
+    <span
+      className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap"
+      title="Occupancy/absentee status cannot be reliably estimated from available county mailing records."
+    >
       Unconfirmed
     </span>
   );

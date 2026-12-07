@@ -56,14 +56,14 @@ console.log('--- DOUGLAS COUNTY PARCEL INTEGRATION UNIT TESTS ---');
   assert.equal(r2.status, 'UNKNOWN');
   assert.equal(r2.isAbsentee, false);
 
-  // Identical addresses -> OWNER_OCCUPIED
+  // Identical addresses -> OWNER_OCCUPIED_ESTIMATED
   const r3 = evaluateAbsenteeStatus('100 N 42ND ST', '68131', '100 North 42nd Street', '68131');
-  assert.equal(r3.status, 'OWNER_OCCUPIED');
+  assert.equal(r3.status, 'OWNER_OCCUPIED_ESTIMATED');
   assert.equal(r3.isAbsentee, false);
 
-  // Different street address -> ABSENTEE
+  // Different street address -> LIKELY_ABSENTEE_ESTIMATED
   const r4 = evaluateAbsenteeStatus('100 N 42ND ST', '68131', '500 S 72ND ST', '68114');
-  assert.equal(r4.status, 'ABSENTEE');
+  assert.equal(r4.status, 'LIKELY_ABSENTEE_ESTIMATED');
   assert.equal(r4.isAbsentee, true);
 
   // PO Box with same/unspecified zip -> UNKNOWN (cannot prove absentee)
@@ -71,9 +71,9 @@ console.log('--- DOUGLAS COUNTY PARCEL INTEGRATION UNIT TESTS ---');
   assert.equal(r5.status, 'UNKNOWN');
   assert.equal(r5.isAbsentee, false);
 
-  // PO Box with distinct distant zip -> ABSENTEE
+  // PO Box with distinct distant zip -> LIKELY_ABSENTEE_ESTIMATED
   const r6 = evaluateAbsenteeStatus('100 N 42ND ST', '68131', 'PO BOX 9999', '90210');
-  assert.equal(r6.status, 'ABSENTEE');
+  assert.equal(r6.status, 'LIKELY_ABSENTEE_ESTIMATED');
   assert.equal(r6.isAbsentee, true);
 
   console.log('  ✔ PASS: Absentee evaluation yields UNKNOWN on missing/incomplete data');

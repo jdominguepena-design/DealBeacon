@@ -23,7 +23,7 @@ function createSampleRecord(pin: string, objectId: number, ownerName: string, ma
     isAbsentee: false,
     isOutOfState: false,
     isCorporate: false,
-    absenteeStatus: 'OWNER_OCCUPIED',
+    absenteeStatus: 'OWNER_OCCUPIED_ESTIMATED',
     outOfStateStatus: 'IN_STATE',
     corporateStatus: 'INDIVIDUAL',
     propertyType: 'RESIDENTIAL',

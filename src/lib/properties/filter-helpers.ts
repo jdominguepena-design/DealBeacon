@@ -71,7 +71,9 @@ const CODE_FILTER_LABELS: Record<string, { label: string; tone: FilterChipTone }
 
 const ABSENTEE_LABELS: Record<string, string> = {
   ABSENTEE: 'Likely Absentee (Est.)',
-  OWNER_OCCUPIED: 'Mailing Matches Situs',
+  LIKELY_ABSENTEE_ESTIMATED: 'Likely Absentee (Est.)',
+  OWNER_OCCUPIED: 'Owner-Occupied (Est.)',
+  OWNER_OCCUPIED_ESTIMATED: 'Owner-Occupied (Est.)',
   UNKNOWN: 'Absentee Unconfirmed',
 };
 

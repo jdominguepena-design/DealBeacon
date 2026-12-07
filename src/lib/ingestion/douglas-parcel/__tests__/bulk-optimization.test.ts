@@ -46,7 +46,7 @@ function makeFixture(id: number, overrides: Partial<NormalizedParcelRecord> = {}
     mailingCity: 'OMAHA',
     mailingState: 'NE',
     mailingZip: '68110',
-    absenteeStatus: 'OWNER_OCCUPIED',
+    absenteeStatus: 'OWNER_OCCUPIED_ESTIMATED',
     isAbsentee: false,
     outOfStateStatus: 'IN_STATE',
     isOutOfState: false,

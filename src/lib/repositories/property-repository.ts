@@ -11,6 +11,8 @@ import {
   buildConditionComplaintPrismaWhere,
 } from '../relevance-policy';
 import { CodeViolationDTO, CodeEnforcementPublisherContext } from '@/types';
+import { extractAuthoritativeGisAttributes } from '../ingestion/douglas-parcel/normalize';
+import type { AuthoritativeGisAttributes } from '../ingestion/douglas-parcel/types';
 import {
   OFFICIALLY_CLOSED_STAGES,
   PropertyCodeEnforcementSummary,
@@ -39,7 +41,12 @@ export interface EligiblePropertyFilterParams {
   isAbsentee?: boolean;     // Filter by ownershipRecords.some(isAbsentee === true)
   isCorporate?: boolean;    // Filter by ownershipRecords.some(isCorporate === true)
   corporateStatus?: 'PROBABLE_CORPORATE_NAME' | 'INDIVIDUAL';
-  absenteeStatus?: 'ABSENTEE' | 'OWNER_OCCUPIED' | 'UNKNOWN';
+  absenteeStatus?:
+    | 'ABSENTEE'
+    | 'OWNER_OCCUPIED'
+    | 'LIKELY_ABSENTEE_ESTIMATED'
+    | 'OWNER_OCCUPIED_ESTIMATED'
+    | 'UNKNOWN';
   hasAuthoritativeAddress?: boolean; // Filter by whether parcel has assigned street situs
   hasTaxSaleRecord?: boolean;        // Filter properties with linked tax sale snapshot record
   hasPropertyConditionComplaint?: boolean; // Filter properties with potential condition complaint
@@ -214,6 +221,7 @@ export interface RealPropertyDetailDTO extends RealPropertySummaryDTO {
   legalDescription: string | null;
   dcaAccountType: string | null;
   geometryGeoJson: any | null;
+  gisAttributes?: AuthoritativeGisAttributes | null;
   ownerDetail: {
     ownerName: string | null;
     ownerClassification: DisplayOwnerClassification;
@@ -528,7 +536,23 @@ export function buildPrismaWhere(filters?: EligiblePropertyFilterParams): Prisma
   }
 
   if (filters.absenteeStatus) {
-    ownershipConditions.absenteeStatus = filters.absenteeStatus;
+    if (
+      filters.absenteeStatus === 'ABSENTEE' ||
+      filters.absenteeStatus === 'LIKELY_ABSENTEE_ESTIMATED'
+    ) {
+      ownershipConditions.absenteeStatus = {
+        in: ['LIKELY_ABSENTEE_ESTIMATED', 'ABSENTEE'],
+      };
+    } else if (
+      filters.absenteeStatus === 'OWNER_OCCUPIED' ||
+      filters.absenteeStatus === 'OWNER_OCCUPIED_ESTIMATED'
+    ) {
+      ownershipConditions.absenteeStatus = {
+        in: ['OWNER_OCCUPIED_ESTIMATED', 'OWNER_OCCUPIED'],
+      };
+    } else {
+      ownershipConditions.absenteeStatus = filters.absenteeStatus;
+    }
     hasOwnershipFilter = true;
   }
 
@@ -594,9 +618,15 @@ function mapToSummaryDTO(
   );
 
   let isAbsentee: boolean | null = null;
-  if (primaryOwner?.absenteeStatus === 'ABSENTEE') {
+  if (
+    primaryOwner?.absenteeStatus === 'ABSENTEE' ||
+    primaryOwner?.absenteeStatus === 'LIKELY_ABSENTEE_ESTIMATED'
+  ) {
     isAbsentee = true;
-  } else if (primaryOwner?.absenteeStatus === 'OWNER_OCCUPIED') {
+  } else if (
+    primaryOwner?.absenteeStatus === 'OWNER_OCCUPIED' ||
+    primaryOwner?.absenteeStatus === 'OWNER_OCCUPIED_ESTIMATED'
+  ) {
     isAbsentee = false;
   }
 
@@ -1030,6 +1060,8 @@ export async function getEligiblePropertyById(
           },
         },
         sourceRecords: {
+          where: { sourceName: 'DOUGLAS_COUNTY_ASSESSOR' },
+          orderBy: { ingestedAt: 'desc' },
           take: 1,
           select: {
             sourceName: true,
@@ -1037,6 +1069,7 @@ export async function getEligiblePropertyById(
             ingestionRunId: true,
             matchedStatus: true,
             ingestedAt: true,
+            rawPayloadJson: true,
           },
         },
         hotlineReports: {
@@ -1133,9 +1166,15 @@ export async function getEligiblePropertyById(
   const primarySource = record.sourceRecords?.[0] ?? null;
 
   let detailIsAbsentee: boolean | null = null;
-  if (primaryOwner?.absenteeStatus === 'ABSENTEE') {
+  if (
+    primaryOwner?.absenteeStatus === 'ABSENTEE' ||
+    primaryOwner?.absenteeStatus === 'LIKELY_ABSENTEE_ESTIMATED'
+  ) {
     detailIsAbsentee = true;
-  } else if (primaryOwner?.absenteeStatus === 'OWNER_OCCUPIED') {
+  } else if (
+    primaryOwner?.absenteeStatus === 'OWNER_OCCUPIED' ||
+    primaryOwner?.absenteeStatus === 'OWNER_OCCUPIED_ESTIMATED'
+  ) {
     detailIsAbsentee = false;
   }
 
@@ -1149,11 +1188,18 @@ export async function getEligiblePropertyById(
   const rawMailing = primaryOwner?.mailingAddress?.trim();
   const cleanMailingAddress = rawMailing ? rawMailing : null;
 
+  const gisAttributes = primarySource?.rawPayloadJson
+    ? extractAuthoritativeGisAttributes(
+        primarySource.rawPayloadJson as Record<string, unknown>
+      )
+    : null;
+
   return {
     ...summary,
     legalDescription: record.legalDescription ?? null,
     dcaAccountType: record.dcaAccountType ?? null,
     geometryGeoJson: null,
+    gisAttributes,
     ownerDetail: primaryOwner
       ? {
           ownerName: primaryOwner.ownerName ?? null,
@@ -1244,6 +1290,8 @@ export async function getEligiblePropertyByPin(
           },
         },
         sourceRecords: {
+          where: { sourceName: 'DOUGLAS_COUNTY_ASSESSOR' },
+          orderBy: { ingestedAt: 'desc' },
           take: 1,
           select: {
             sourceName: true,
@@ -1251,6 +1299,7 @@ export async function getEligiblePropertyByPin(
             ingestionRunId: true,
             matchedStatus: true,
             ingestedAt: true,
+            rawPayloadJson: true,
           },
         },
         hotlineReports: {
@@ -1347,9 +1396,15 @@ export async function getEligiblePropertyByPin(
   const primarySource = record.sourceRecords?.[0] ?? null;
 
   let detailIsAbsentee: boolean | null = null;
-  if (primaryOwner?.absenteeStatus === 'ABSENTEE') {
+  if (
+    primaryOwner?.absenteeStatus === 'ABSENTEE' ||
+    primaryOwner?.absenteeStatus === 'LIKELY_ABSENTEE_ESTIMATED'
+  ) {
     detailIsAbsentee = true;
-  } else if (primaryOwner?.absenteeStatus === 'OWNER_OCCUPIED') {
+  } else if (
+    primaryOwner?.absenteeStatus === 'OWNER_OCCUPIED' ||
+    primaryOwner?.absenteeStatus === 'OWNER_OCCUPIED_ESTIMATED'
+  ) {
     detailIsAbsentee = false;
   }
 
@@ -1363,11 +1418,18 @@ export async function getEligiblePropertyByPin(
   const rawMailing = primaryOwner?.mailingAddress?.trim();
   const cleanMailingAddress = rawMailing ? rawMailing : null;
 
+  const gisAttributes = primarySource?.rawPayloadJson
+    ? extractAuthoritativeGisAttributes(
+        primarySource.rawPayloadJson as Record<string, unknown>
+      )
+    : null;
+
   return {
     ...summary,
     legalDescription: record.legalDescription ?? null,
     dcaAccountType: record.dcaAccountType ?? null,
     geometryGeoJson: null,
+    gisAttributes,
     ownerDetail: primaryOwner
       ? {
           ownerName: primaryOwner.ownerName ?? null,
@@ -1535,13 +1597,15 @@ export async function getDashboardMetrics(
       },
     }),
 
-    // Likely absentee
+    // Likely absentee (supports both Stage 19b estimated enum and legacy stored enum)
     db.property.count({
       where: {
         ...where,
         ownershipRecords: {
           some: {
-            absenteeStatus: 'ABSENTEE',
+            absenteeStatus: {
+              in: ['LIKELY_ABSENTEE_ESTIMATED', 'ABSENTEE'],
+            },
           },
         },
       },

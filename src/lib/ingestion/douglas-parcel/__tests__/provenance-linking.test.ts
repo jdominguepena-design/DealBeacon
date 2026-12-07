@@ -26,7 +26,7 @@ function createSampleRecord(pin: string, objectId: number, hash: string): Normal
     isAbsentee: false,
     isOutOfState: false,
     isCorporate: true,
-    absenteeStatus: 'OWNER_OCCUPIED',
+    absenteeStatus: 'OWNER_OCCUPIED_ESTIMATED',
     outOfStateStatus: 'IN_STATE',
     corporateStatus: 'PROBABLE_CORPORATE_NAME',
     propertyType: 'RESIDENTIAL',

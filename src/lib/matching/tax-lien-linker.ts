@@ -74,6 +74,7 @@ export async function linkUnmatchedTaxLiens(
       sourcePin: true,
       propertyId: true,
       matchStatus: true,
+      latestSourceRecordId: true,
     },
   });
 
@@ -178,6 +179,23 @@ export async function linkUnmatchedTaxLiens(
           lastObservedAt: new Date(),
         },
       });
+
+      // Keep canonical SourceRecord linkage in sync strictly for exact 1:1 PIN matches
+      if (
+        lien.latestSourceRecordId &&
+        typeof prisma.sourceRecord?.updateMany === 'function'
+      ) {
+        await prisma.sourceRecord.updateMany({
+          where: {
+            id: lien.latestSourceRecordId,
+            OR: [{ propertyId: null }, { propertyId: prop.id }],
+          },
+          data: {
+            propertyId: prop.id,
+            matchedStatus: 'MATCHED',
+          },
+        });
+      }
     }
     result.linkedCount++;
     result.evaluatedRecords.push({

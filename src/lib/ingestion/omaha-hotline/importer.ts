@@ -493,6 +493,10 @@ export async function importOmahaHotlineRecords(
                 sourceRecordId: normalized.snapshotIdentifier,
                 rawPayloadJson: normalized.sanitizedPayload as any,
                 ingestionRunId: runId,
+                propertyId:
+                  existingReport.matchStatus === 'CONFIRMED'
+                    ? (existingReport.propertyId ?? null)
+                    : null,
                 matchedStatus: existingReport.matchStatus,
               },
               update: {},

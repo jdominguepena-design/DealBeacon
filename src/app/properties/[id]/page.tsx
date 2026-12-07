@@ -53,6 +53,7 @@ export default async function PropertyDetailPage({
 
   const owner = property.ownerDetail;
   const provenance = property.provenanceDetail;
+  const gis = property.gisAttributes ?? null;
   const hasAuthoritativeAddress = property.hasAuthoritativeAddress;
 
   const timeline = buildPublicRecordTimeline({
@@ -215,12 +216,14 @@ export default async function PropertyDetailPage({
                       : 'Unlisted'}
                   </div>
                   <span className="text-[11px] text-slate-500 block">
-                    GIS polygon area
+                    {gis?.acres !== null && gis?.acres !== undefined
+                      ? `${Number(gis.acres.toFixed(2)).toLocaleString()} acres · GIS lot area`
+                      : 'GIS polygon area'}
                   </span>
                 </div>
               </div>
 
-              {/* 2x2 Key-Value Attributes */}
+              {/* Authoritative County Attributes Grid */}
               <dl className="grid grid-cols-2 gap-x-4 gap-y-3 pt-2 border-t border-slate-200/80 text-xs">
                 <div>
                   <dt className="text-slate-500 text-[11px] font-medium">County Class</dt>
@@ -252,6 +255,68 @@ export default async function PropertyDetailPage({
                     {property.quality || 'Unlisted'}
                   </dd>
                 </div>
+                {gis?.buildingDescription && (
+                  <div>
+                    <dt className="text-slate-500 text-[11px] font-medium">
+                      Building Description
+                    </dt>
+                    <dd className="font-semibold text-slate-900 mt-0.5">
+                      {gis.buildingDescription}
+                    </dd>
+                  </div>
+                )}
+                {gis && gis.storiesState === 'POPULATED' && gis.stories !== null && (
+                  <div>
+                    <dt className="text-slate-500 text-[11px] font-medium">
+                      Stories
+                    </dt>
+                    <dd className="font-semibold text-slate-900 mt-0.5 tabular-nums">
+                      {gis.stories}
+                    </dd>
+                  </div>
+                )}
+                {gis && gis.buildingCountState !== 'MISSING' && (
+                  <div>
+                    <dt className="text-slate-500 text-[11px] font-medium">
+                      Buildings on Parcel
+                    </dt>
+                    <dd className="font-semibold text-slate-900 mt-0.5 tabular-nums">
+                      {gis.buildingCountState === 'POPULATED' && gis.buildingCount !== null
+                        ? gis.buildingCount
+                        : '0 (None assessed)'}
+                    </dd>
+                  </div>
+                )}
+                {gis?.additionName && (
+                  <div>
+                    <dt className="text-slate-500 text-[11px] font-medium">
+                      Subdivision / Addition
+                    </dt>
+                    <dd className="font-semibold text-slate-900 mt-0.5 break-words">
+                      {gis.additionName}
+                    </dd>
+                  </div>
+                )}
+                {gis?.taxDistrict && (
+                  <div>
+                    <dt className="text-slate-500 text-[11px] font-medium">
+                      Tax District
+                    </dt>
+                    <dd className="font-semibold text-slate-900 mt-0.5 font-mono tabular-nums">
+                      {gis.taxDistrict}
+                    </dd>
+                  </div>
+                )}
+                {gis?.sectionTownshipRange && (
+                  <div>
+                    <dt className="text-slate-500 text-[11px] font-medium">
+                      Section-Township-Range
+                    </dt>
+                    <dd className="font-semibold text-slate-900 mt-0.5 font-mono tabular-nums">
+                      {gis.sectionTownshipRange}
+                    </dd>
+                  </div>
+                )}
               </dl>
             </div>
 

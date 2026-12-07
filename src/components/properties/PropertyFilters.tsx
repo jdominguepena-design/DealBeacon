@@ -288,8 +288,8 @@ function FilterFields({
             className="w-full h-9 bg-white border border-slate-300 rounded-lg px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
           >
             <option value="ALL">All Absentee Classifications</option>
-            <option value="ABSENTEE">Likely absentee (mailing differs)</option>
-            <option value="OWNER_OCCUPIED">Mailing address matches property</option>
+            <option value="ABSENTEE">Likely Absentee (Est.)</option>
+            <option value="OWNER_OCCUPIED">Owner-Occupied (Est.)</option>
             <option value="UNKNOWN">Unconfirmed / Unknown</option>
           </select>
         </div>

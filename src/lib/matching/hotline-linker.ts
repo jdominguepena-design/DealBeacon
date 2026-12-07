@@ -130,6 +130,7 @@ export async function matchOmahaHotlineReports(
       longitude: true,
       matchStatus: true,
       propertyId: true,
+      latestSourceRecordId: true,
     },
     orderBy: { sourceObjectId: 'asc' },
     take: limit,
@@ -254,6 +255,25 @@ export async function matchOmahaHotlineReports(
           matchedAt: propertyIdToLink ? new Date() : null,
         },
       });
+
+      // Keep canonical SourceRecord linkage in sync strictly for confirmed 1:1 matches
+      if (
+        propertyIdToLink &&
+        matchStatus === 'CONFIRMED' &&
+        r.latestSourceRecordId &&
+        typeof prisma.sourceRecord?.updateMany === 'function'
+      ) {
+        await prisma.sourceRecord.updateMany({
+          where: {
+            id: r.latestSourceRecordId,
+            OR: [{ propertyId: null }, { propertyId: propertyIdToLink }],
+          },
+          data: {
+            propertyId: propertyIdToLink,
+            matchedStatus: 'CONFIRMED',
+          },
+        });
+      }
     }
   }
 

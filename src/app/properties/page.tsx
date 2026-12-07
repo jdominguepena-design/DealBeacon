@@ -74,6 +74,8 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
   if (
     params.absenteeStatus === 'ABSENTEE' ||
     params.absenteeStatus === 'OWNER_OCCUPIED' ||
+    params.absenteeStatus === 'LIKELY_ABSENTEE_ESTIMATED' ||
+    params.absenteeStatus === 'OWNER_OCCUPIED_ESTIMATED' ||
     params.absenteeStatus === 'UNKNOWN'
   ) {
     repositoryFilters.absenteeStatus = params.absenteeStatus;
