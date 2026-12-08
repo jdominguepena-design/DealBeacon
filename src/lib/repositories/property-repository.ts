@@ -13,6 +13,14 @@ import {
 import { CodeViolationDTO, CodeEnforcementPublisherContext } from '@/types';
 import { extractAuthoritativeGisAttributes } from '../ingestion/douglas-parcel/normalize';
 import type { AuthoritativeGisAttributes } from '../ingestion/douglas-parcel/types';
+import { NEBRASKAMAP_PARCEL_CONFIG } from '../ingestion/nebraskamap-parcels/config';
+import type {
+  ConsiderationStatus,
+  InstrumentReferenceFormat,
+  PropertyAssessmentTransferDTO,
+  TransferDateStatus,
+  ValuationState,
+} from '../ingestion/nebraskamap-parcels/types';
 import {
   OFFICIALLY_CLOSED_STAGES,
   PropertyCodeEnforcementSummary,
@@ -20,7 +28,12 @@ import {
 } from '../code-enforcement/freshness';
 
 export { DISPUTED_HOTLINE_REQUEST_IDS, type HotlineInvestorRelevance };
-export type { PropertyCodeEnforcementSummary };
+export type { PropertyCodeEnforcementSummary, PropertyAssessmentTransferDTO };
+
+export type AssessmentSnapshotAvailability =
+  | 'AVAILABLE'
+  | 'UNMATCHED_IN_SNAPSHOT'
+  | 'MIGRATION_PENDING';
 
 export type CodeEnforcementFilterMode =
   | 'LATEST_ACTIVE_FEED'
@@ -249,6 +262,8 @@ export interface RealPropertyDetailDTO extends RealPropertySummaryDTO {
   taxLiens: PropertyTaxLienDTO[];
   codeViolations: CodeViolationDTO[];
   codeEnforcementPublisherContext: CodeEnforcementPublisherContext | null;
+  assessmentTransfer: PropertyAssessmentTransferDTO | null;
+  assessmentSnapshotStatus: AssessmentSnapshotAvailability;
 }
 
 /**
@@ -1007,6 +1022,132 @@ export function mapCodeViolations(records?: any[] | null): CodeViolationDTO[] {
   });
 }
 
+function toNumberOrNull(val: unknown): number | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (typeof val === 'object' && val !== null && typeof (val as { toNumber?: unknown }).toNumber === 'function') {
+    const n = (val as { toNumber: () => number }).toNumber();
+    return Number.isFinite(n) ? n : null;
+  }
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Safely loads the latest NebraskaMAP ParcelAssessmentSnapshot for a property.
+ * If the Stage 19c migration has not yet been applied on the database (Prisma P2021),
+ * fails closed with `MIGRATION_PENDING` instead of breaking existing property profiles.
+ * All other database errors propagate normally so operational or permission failures are never masked.
+ */
+export async function loadLatestAssessmentSnapshotSafe(
+  db: PrismaClient,
+  propertyId: string
+): Promise<{
+  assessmentTransfer: PropertyAssessmentTransferDTO | null;
+  assessmentSnapshotStatus: AssessmentSnapshotAvailability;
+}> {
+  if (!db.parcelAssessmentSnapshot || typeof db.parcelAssessmentSnapshot.findFirst !== 'function') {
+    return {
+      assessmentTransfer: null,
+      assessmentSnapshotStatus: 'MIGRATION_PENDING',
+    };
+  }
+
+  try {
+    const [latest, totalSnapshots] = await Promise.all([
+      db.parcelAssessmentSnapshot.findFirst({
+        where: { propertyId },
+        orderBy: [
+          { isLatest: 'desc' },
+          { assessmentEffectiveDate: 'desc' },
+          { snapshotRevision: 'desc' },
+        ],
+      }),
+      db.parcelAssessmentSnapshot.count({
+        where: { propertyId },
+      }),
+    ]);
+
+    if (!latest) {
+      return {
+        assessmentTransfer: null,
+        assessmentSnapshotStatus: 'UNMATCHED_IN_SNAPSHOT',
+      };
+    }
+
+    const flags = Array.isArray(latest.dataQualityFlagsJson)
+      ? latest.dataQualityFlagsJson.filter((x): x is string => typeof x === 'string')
+      : [];
+
+    const dto: PropertyAssessmentTransferDTO = {
+      snapshotId: latest.id,
+      sourceName: latest.sourceName,
+      sourceLabel:
+        latest.sourceName === NEBRASKAMAP_PARCEL_CONFIG.sourceName
+          ? NEBRASKAMAP_PARCEL_CONFIG.datasetTitle
+          : latest.sourceName,
+      sourceParcelId: latest.sourceParcelId,
+      assessmentEffectiveDate: latest.assessmentEffectiveDate.toISOString().slice(0, 10),
+      shapeUpdateDate: latest.shapeUpdateDate
+        ? latest.shapeUpdateDate.toISOString().slice(0, 10)
+        : null,
+      assessmentYear: latest.assessmentYear,
+      sourcePublishedAt: latest.sourcePublishedAt
+        ? latest.sourcePublishedAt.toISOString().slice(0, 10)
+        : null,
+      extractedAt: latest.extractedAt.toISOString(),
+      snapshotRevision: latest.snapshotRevision,
+      historicalSnapshotCount: totalSnapshots,
+      sourceVersionKey: latest.sourceVersionKey,
+      totalAssessedValue: toNumberOrNull(latest.totalAssessedValue),
+      landAssessedValue: toNumberOrNull(latest.landAssessedValue),
+      improvementsAssessedValue: toNumberOrNull(latest.improvementsAssessedValue),
+      otherImprovementsValue: toNumberOrNull(latest.otherImprovementsValue),
+      agLandValue: toNumberOrNull(latest.agLandValue),
+      replacementCostNew: toNumberOrNull(latest.replacementCostNew),
+      valuationState: (latest.valuationState as ValuationState) || 'UNAVAILABLE',
+      valuationSumMatches: latest.valuationSumMatches ?? null,
+      recordedTransferDate: latest.recordedTransferDate
+        ? latest.recordedTransferDate.toISOString().slice(0, 10)
+        : null,
+      rawRecordedTransferDate: latest.rawRecordedTransferDate ?? null,
+      transferDateStatus: (latest.transferDateStatus as TransferDateStatus) || 'MISSING',
+      recordedConsideration: toNumberOrNull(latest.recordedConsideration),
+      sharedInstrumentConsideration: toNumberOrNull(latest.sharedInstrumentConsideration),
+      considerationStatus: (latest.considerationStatus as ConsiderationStatus) || 'UNAVAILABLE',
+      instrumentReference: latest.instrumentReference ?? null,
+      instrumentReferenceFormat:
+        (latest.instrumentReferenceFormat as InstrumentReferenceFormat | null) ?? null,
+      isMultiParcelInstrument: Boolean(latest.isMultiParcelInstrument),
+      sharedInstrumentParcelCount: latest.sharedInstrumentParcelCount ?? null,
+      saleUseabilityCode: latest.saleUseabilityCode ?? null,
+      armsLengthVerified: Boolean(latest.armsLengthVerified),
+      schoolDistrictCode: latest.schoolDistrictCode ?? null,
+      schoolDistrictName: latest.schoolDistrictName ?? null,
+      taxDistrictCode: latest.taxDistrictCode ?? null,
+      dataQualityFlags: flags,
+      quarantineReason: latest.quarantineReason ?? null,
+    };
+
+    return {
+      assessmentTransfer: dto,
+      assessmentSnapshotStatus: 'AVAILABLE',
+    };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? (err as { code?: unknown }).code
+        : undefined;
+    if (code === 'P2021') {
+      return {
+        assessmentTransfer: null,
+        assessmentSnapshotStatus: 'MIGRATION_PENDING',
+      };
+    }
+    throw err;
+  }
+}
+
 /**
  * Retrieves a single eligible property by its internal ID.
  * Returns null if the property does not exist or is not INSIDE_OMAHA.
@@ -1194,6 +1335,9 @@ export async function getEligiblePropertyById(
       )
     : null;
 
+  const { assessmentTransfer, assessmentSnapshotStatus } =
+    await loadLatestAssessmentSnapshotSafe(db, record.id);
+
   return {
     ...summary,
     legalDescription: record.legalDescription ?? null,
@@ -1231,6 +1375,8 @@ export async function getEligiblePropertyById(
     taxLiens: mapTaxLiens(record.taxLienRecords),
     codeViolations: mapCodeViolations(record.codeViolations),
     codeEnforcementPublisherContext: publisherContext,
+    assessmentTransfer,
+    assessmentSnapshotStatus,
   };
 }
 
@@ -1424,6 +1570,9 @@ export async function getEligiblePropertyByPin(
       )
     : null;
 
+  const { assessmentTransfer, assessmentSnapshotStatus } =
+    await loadLatestAssessmentSnapshotSafe(db, record.id);
+
   return {
     ...summary,
     legalDescription: record.legalDescription ?? null,
@@ -1461,6 +1610,8 @@ export async function getEligiblePropertyByPin(
     taxLiens: mapTaxLiens(record.taxLienRecords),
     codeViolations: mapCodeViolations(record.codeViolations),
     codeEnforcementPublisherContext: publisherContext,
+    assessmentTransfer,
+    assessmentSnapshotStatus,
   };
 }
 
