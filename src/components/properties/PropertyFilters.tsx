@@ -14,12 +14,20 @@ import {
   Clock,
   Landmark,
   FileQuestion,
+  ArrowUpDown,
 } from 'lucide-react';
 import {
   formatDisplayPropertyType,
   normalizeSearchQuery,
   SEARCH_DEBOUNCE_MS,
 } from '@/lib/ui-helpers';
+import {
+  DISCOVERY_SORT_OPTIONS,
+  OMAHA_SCHOOL_DISTRICTS,
+  TRANSFER_TENURE_PRESETS,
+  VALID_OMAHA_ZIP_CODES,
+  sanitizeSortOption,
+} from '@/lib/properties/discovery-constants';
 import {
   buildDiscoveryUrl,
   countActiveDrawerFilters,
@@ -98,7 +106,10 @@ function FilterFields({
 }: FilterFieldsProps) {
   const [minYear, setMinYear] = useState(values.minYearBuilt ?? '');
   const [maxYear, setMaxYear] = useState(values.maxYearBuilt ?? '');
+  const [minAssessed, setMinAssessed] = useState(values.minAssessedValue ?? '');
+  const [maxAssessed, setMaxAssessed] = useState(values.maxAssessedValue ?? '');
   const yearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const assessedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     setMinYear(values.minYearBuilt ?? '');
@@ -107,6 +118,14 @@ function FilterFields({
   useEffect(() => {
     setMaxYear(values.maxYearBuilt ?? '');
   }, [values.maxYearBuilt]);
+
+  useEffect(() => {
+    setMinAssessed(values.minAssessedValue ?? '');
+  }, [values.minAssessedValue]);
+
+  useEffect(() => {
+    setMaxAssessed(values.maxAssessedValue ?? '');
+  }, [values.maxAssessedValue]);
 
   useEffect(() => {
     if (!debounceYears) return;
@@ -127,6 +146,25 @@ function FilterFields({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [minYear, maxYear, debounceYears]);
 
+  useEffect(() => {
+    if (!debounceYears) return;
+    const normMin = minAssessed.trim() || null;
+    const normMax = maxAssessed.trim() || null;
+    const currMin = values.minAssessedValue?.trim() || null;
+    const currMax = values.maxAssessedValue?.trim() || null;
+    if (normMin === currMin && normMax === currMax) return;
+
+    if (assessedTimerRef.current) clearTimeout(assessedTimerRef.current);
+    assessedTimerRef.current = setTimeout(() => {
+      onChange({ minAssessedValue: normMin, maxAssessedValue: normMax });
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      if (assessedTimerRef.current) clearTimeout(assessedTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [minAssessed, maxAssessed, debounceYears]);
+
   const handleYearChange = (field: 'minYearBuilt' | 'maxYearBuilt', val: string) => {
     if (field === 'minYearBuilt') setMinYear(val);
     else setMaxYear(val);
@@ -135,10 +173,188 @@ function FilterFields({
     }
   };
 
+  const handleAssessedChange = (
+    field: 'minAssessedValue' | 'maxAssessedValue',
+    val: string
+  ) => {
+    if (field === 'minAssessedValue') setMinAssessed(val);
+    else setMaxAssessed(val);
+    if (!debounceYears) {
+      onChange({ [field]: val.trim() ? val.trim() : null });
+    }
+  };
+
   const codeFilter = values.codeEnforcementFilter || '';
+  const hasActiveTransferFilter = Boolean(
+    values.minTransferTenureYears ||
+      values.transferredAfter ||
+      values.transferredBefore
+  );
 
   return (
     <div className="space-y-4">
+      {/* Group 0: Location & School District */}
+      <CollapsibleFilterGroup title="Location & School District" defaultOpen>
+        <div className="space-y-1">
+          <label
+            htmlFor={`${idPrefix}-zip`}
+            className="block text-[11px] font-medium text-slate-600"
+          >
+            Omaha ZIP Code
+          </label>
+          <select
+            id={`${idPrefix}-zip`}
+            value={values.zip || 'ALL'}
+            onChange={(e) =>
+              onChange({
+                zip: e.target.value === 'ALL' ? null : e.target.value,
+              })
+            }
+            className="w-full h-9 bg-white border border-slate-300 rounded-lg px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+          >
+            <option value="ALL">All Omaha ZIP Codes</option>
+            {VALID_OMAHA_ZIP_CODES.map((z) => (
+              <option key={z} value={z}>
+                {z}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="space-y-1">
+          <label
+            htmlFor={`${idPrefix}-school-district`}
+            className="block text-[11px] font-medium text-slate-600"
+          >
+            School District (NebraskaMAP)
+          </label>
+          <select
+            id={`${idPrefix}-school-district`}
+            value={values.schoolDistrict || 'ALL'}
+            onChange={(e) =>
+              onChange({
+                schoolDistrict: e.target.value === 'ALL' ? null : e.target.value,
+              })
+            }
+            className="w-full h-9 bg-white border border-slate-300 rounded-lg px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+          >
+            <option value="ALL">All School Districts</option>
+            {OMAHA_SCHOOL_DISTRICTS.map((d) => (
+              <option key={d.code} value={d.code}>
+                {d.shortLabel} — {d.officialName}
+              </option>
+            ))}
+          </select>
+        </div>
+      </CollapsibleFilterGroup>
+
+      {/* Group 0b: Assessed Valuation (Statutory Roll — Not Market Value) */}
+      <CollapsibleFilterGroup title="Assessed Value (Not Market)" defaultOpen>
+        <div className="space-y-1.5">
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              id={`${idPrefix}-min-assessed`}
+              type="number"
+              min={0}
+              step={5000}
+              inputMode="numeric"
+              placeholder="Min $"
+              aria-label="Minimum total assessed value in dollars"
+              value={minAssessed}
+              onChange={(e) => handleAssessedChange('minAssessedValue', e.target.value)}
+              className="w-full h-9 bg-white border border-slate-300 rounded-lg px-2.5 text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+            />
+            <input
+              id={`${idPrefix}-max-assessed`}
+              type="number"
+              min={0}
+              step={5000}
+              inputMode="numeric"
+              placeholder="Max $"
+              aria-label="Maximum total assessed value in dollars"
+              value={maxAssessed}
+              onChange={(e) => handleAssessedChange('maxAssessedValue', e.target.value)}
+              className="w-full h-9 bg-white border border-slate-300 rounded-lg px-2.5 text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+            />
+          </div>
+          <p className="text-[11px] text-slate-500 leading-snug">
+            Statutory NebraskaMAP assessed roll (not market value). Max alone excludes $0/exempt parcels — enter Min <span className="font-mono">0</span> to include them.
+          </p>
+        </div>
+      </CollapsibleFilterGroup>
+
+      {/* Group 0c: Recorded Transfer & Est. Tenure */}
+      <CollapsibleFilterGroup
+        title="Recorded Transfer & Est. Tenure"
+        defaultOpen={hasActiveTransferFilter}
+      >
+        <div className="space-y-1">
+          <label
+            htmlFor={`${idPrefix}-tenure`}
+            className="block text-[11px] font-medium text-slate-600"
+          >
+            Est. Time Since Last Transfer
+          </label>
+          <select
+            id={`${idPrefix}-tenure`}
+            value={values.minTransferTenureYears || 'ALL'}
+            onChange={(e) =>
+              onChange({
+                minTransferTenureYears: e.target.value === 'ALL' ? null : e.target.value,
+              })
+            }
+            className="w-full h-9 bg-white border border-slate-300 rounded-lg px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+          >
+            <option value="ALL">Any Recorded Transfer Age</option>
+            {TRANSFER_TENURE_PRESETS.map((p) => (
+              <option key={p.years} value={String(p.years)}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="space-y-1">
+          <span className="block text-[11px] font-medium text-slate-600">
+            Last Recorded Transfer Date
+          </span>
+          <div className="grid grid-cols-1 gap-1.5">
+            <label className="block">
+              <span className="text-[10px] text-slate-500 block mb-0.5">Transferred On or After</span>
+              <input
+                id={`${idPrefix}-transferred-after`}
+                type="date"
+                value={values.transferredAfter ?? ''}
+                onChange={(e) =>
+                  onChange({
+                    transferredAfter: e.target.value ? e.target.value : null,
+                  })
+                }
+                className="w-full h-8 bg-white border border-slate-300 rounded-lg px-2 text-xs text-slate-900 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+              />
+            </label>
+            <label className="block">
+              <span className="text-[10px] text-slate-500 block mb-0.5">Transferred On or Before</span>
+              <input
+                id={`${idPrefix}-transferred-before`}
+                type="date"
+                value={values.transferredBefore ?? ''}
+                onChange={(e) =>
+                  onChange({
+                    transferredBefore: e.target.value ? e.target.value : null,
+                  })
+                }
+                className="w-full h-8 bg-white border border-slate-300 rounded-lg px-2 text-xs text-slate-900 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+              />
+            </label>
+          </div>
+        </div>
+
+        <p className="text-[11px] text-slate-500 leading-snug">
+          Uses valid NebraskaMAP transfer dates only (excludes missing, quarantined, and unmatched records). Recorded transfer date is not proof of current ownership duration.
+        </p>
+      </CollapsibleFilterGroup>
+
       {/* Group 1: Property Characteristics */}
       <CollapsibleFilterGroup title="Property Characteristics" defaultOpen>
         {/* Property Type */}
@@ -291,6 +507,30 @@ function FilterFields({
             <option value="ABSENTEE">Likely Absentee (Est.)</option>
             <option value="OWNER_OCCUPIED">Owner-Occupied (Est.)</option>
             <option value="UNKNOWN">Unconfirmed / Unknown</option>
+          </select>
+        </div>
+
+        <div className="space-y-1">
+          <label
+            htmlFor={`${idPrefix}-out-of-state`}
+            className="block text-[11px] font-medium text-slate-600"
+          >
+            Owner Mailing State (Est.)
+          </label>
+          <select
+            id={`${idPrefix}-out-of-state`}
+            value={values.outOfStateStatus || 'ALL'}
+            onChange={(e) =>
+              onChange({
+                outOfStateStatus: e.target.value === 'ALL' ? null : e.target.value,
+              })
+            }
+            className="w-full h-9 bg-white border border-slate-300 rounded-lg px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+          >
+            <option value="ALL">All Mailing States</option>
+            <option value="OUT_OF_STATE">Out-of-State Mailing (Est.)</option>
+            <option value="IN_STATE">In-State (Nebraska)</option>
+            <option value="UNKNOWN">Mailing State Unconfirmed</option>
           </select>
         </div>
 
@@ -762,7 +1002,7 @@ export function MobileDiscoveryToolbar({
   };
 
   const handleDraftReset = () => {
-    setDraft({ query: currentFilters.query });
+    setDraft({ query: currentFilters.query, sortBy: currentFilters.sortBy });
   };
 
   const handleFullReset = () => {
@@ -938,6 +1178,46 @@ export function MobileDiscoveryToolbar({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * URL-backed deterministic Sort selector bar visible across both desktop and mobile viewports.
+ * Preserves all active filters and resets pagination cleanly to page 1 on sort change.
+ */
+export function PropertySortBar({ currentFilters }: PropertyFiltersProps) {
+  const router = useRouter();
+  const activeSort = sanitizeSortOption(currentFilters.sortBy);
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+      <div className="flex items-center gap-1.5 text-xs text-slate-600">
+        <ArrowUpDown className="w-3.5 h-3.5 text-brand-navy shrink-0" aria-hidden="true" />
+        <label htmlFor="directory-sort-select" className="font-semibold text-slate-800 whitespace-nowrap">
+          Sort parcels
+        </label>
+      </div>
+      <select
+        id="directory-sort-select"
+        aria-label="Sort Omaha property results"
+        value={activeSort}
+        onChange={(e) => {
+          const nextSort = sanitizeSortOption(e.target.value);
+          router.push(
+            buildDiscoveryUrl(currentFilters, {
+              sortBy: nextSort === 'pin_asc' ? null : nextSort,
+            })
+          );
+        }}
+        className="h-9 min-w-[210px] max-w-full flex-1 sm:flex-initial bg-white border border-slate-300 rounded-lg px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+      >
+        {DISCOVERY_SORT_OPTIONS.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
     </div>
   );
 }

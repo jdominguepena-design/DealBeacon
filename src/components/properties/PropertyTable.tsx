@@ -1,6 +1,9 @@
 import React from 'react';
 import Link from 'next/link';
-import { RealPropertySummaryDTO } from '@/lib/repositories/property-repository';
+import {
+  PropertyAssessmentSummaryDTO,
+  RealPropertySummaryDTO,
+} from '@/lib/repositories/property-repository';
 import {
   Building2,
   ExternalLink,
@@ -18,11 +21,162 @@ import {
   UnverifiedHotlineBadge,
 } from '@/components/ui/ProvenanceBadge';
 import { formatDisplayPropertyType } from '@/lib/ui-helpers';
+import {
+  getSchoolDistrictOption,
+  sanitizeAuthoritativeZip,
+} from '@/lib/properties/discovery-constants';
 
 interface PropertyTableProps {
   properties: RealPropertySummaryDTO[];
   activeCodeEnforcementFilter?: string;
   hasActiveFilters?: boolean;
+}
+
+const USD_WHOLE = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  maximumFractionDigits: 0,
+});
+
+function formatWholeUsd(amount: number | null | undefined): string {
+  if (amount === null || amount === undefined || !Number.isFinite(amount)) {
+    return 'Unavailable';
+  }
+  return USD_WHOLE.format(amount);
+}
+
+function formatMonthYear(isoDate: string | null | undefined): string | null {
+  if (!isoDate) return null;
+  const parts = isoDate.slice(0, 10).split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return null;
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(dt);
+}
+
+function renderAssessmentSummaryCell(snap: PropertyAssessmentSummaryDTO | null) {
+  if (!snap) {
+    return (
+      <div className="space-y-0.5">
+        <span className="text-xs italic text-slate-500 block">Unmatched</span>
+        <span className="text-[10px] text-slate-500 block">Not in snapshot</span>
+      </div>
+    );
+  }
+
+  if (snap.valuationState === 'ZERO_ASSESSED_OR_EXEMPT') {
+    return (
+      <div className="space-y-1">
+        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-300 text-[11px] font-semibold tabular-nums whitespace-nowrap">
+          $0 · Exempt
+        </span>
+        <span className="text-[10px] text-slate-500 block leading-tight">
+          {snap.assessmentYear} statutory roll
+        </span>
+      </div>
+    );
+  }
+
+  if (snap.valuationState === 'UNAVAILABLE' || snap.totalAssessedValue === null) {
+    return (
+      <div className="space-y-0.5">
+        <span className="text-xs italic text-slate-500 block">Unavailable</span>
+        <span className="text-[10px] text-slate-500 block leading-tight">
+          {snap.assessmentYear} roll
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-0.5">
+      <div className="text-xs font-bold text-slate-900 tabular-nums whitespace-nowrap">
+        {formatWholeUsd(snap.totalAssessedValue)}
+      </div>
+      <span className="text-[10px] text-slate-500 block leading-tight">
+        {snap.assessmentYear} assessed (not market)
+      </span>
+    </div>
+  );
+}
+
+function renderTransferSummaryCell(snap: PropertyAssessmentSummaryDTO | null) {
+  if (!snap) {
+    return (
+      <div className="space-y-0.5">
+        <span className="text-xs italic text-slate-500 block">Unavailable</span>
+        <span className="text-[10px] text-slate-500 block">Unmatched parcel</span>
+      </div>
+    );
+  }
+
+  const validDateLabel =
+    snap.transferDateStatus === 'VALID'
+      ? formatMonthYear(snap.recordedTransferDate)
+      : null;
+
+  const isQuarantined = snap.transferDateStatus.startsWith('QUARANTINED_');
+
+  let considerationNode: React.ReactNode = null;
+  if (snap.considerationStatus === 'MULTI_PARCEL_COMBINED_UNALLOCATED') {
+    considerationNode = (
+      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-medium leading-tight">
+        Multi-parcel (price suppressed)
+      </span>
+    );
+  } else if (
+    snap.considerationStatus === 'POSITIVE_SINGLE_PARCEL' &&
+    snap.recordedConsideration !== null
+  ) {
+    considerationNode = (
+      <div className="leading-tight">
+        <span className="text-[11px] font-medium text-slate-700 tabular-nums block whitespace-nowrap">
+          {formatWholeUsd(snap.recordedConsideration)}
+        </span>
+        <span className="text-[10px] text-slate-500 block">(rec. unverified)</span>
+      </div>
+    );
+  } else if (
+    snap.considerationStatus === 'NOMINAL_UNDER_100' &&
+    snap.recordedConsideration !== null
+  ) {
+    considerationNode = (
+      <div className="leading-tight">
+        <span className="text-[11px] font-medium text-amber-900 tabular-nums block whitespace-nowrap">
+          {formatWholeUsd(snap.recordedConsideration)}{' '}
+          <span className="text-[10px]">(nominal)</span>
+        </span>
+      </div>
+    );
+  } else if (snap.considerationStatus === 'ZERO_OR_NON_MONETARY') {
+    considerationNode = (
+      <span className="text-[10px] text-slate-500 block leading-tight">
+        $0 / Non-monetary
+      </span>
+    );
+  }
+
+  return (
+    <div className="space-y-0.5">
+      {validDateLabel ? (
+        <div className="text-xs font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+          {validDateLabel}
+        </div>
+      ) : isQuarantined ? (
+        <div className="text-[11px] font-medium text-amber-900 whitespace-nowrap">
+          Date quarantined
+        </div>
+      ) : (
+        <div className="text-[11px] italic text-slate-500 whitespace-nowrap">
+          No date recorded
+        </div>
+      )}
+      {considerationNode}
+    </div>
+  );
 }
 
 export function PropertyTable({
@@ -102,23 +256,26 @@ export function PropertyTable({
     <div className="space-y-3">
       {/* Desktop & Tablet Data Table (md+) */}
       <div className="hidden md:block bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto" data-testid="desktop-property-table-scroll">
           <table className="w-full text-left text-xs border-collapse">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-[11px] font-semibold uppercase tracking-wider">
-                <th scope="col" className="py-3 px-3.5">
+                <th scope="col" className="py-3 px-2.5">
                   Property &amp; Signals
                 </th>
-                <th scope="col" className="py-3 px-3">
+                <th scope="col" className="py-3 px-2.5">
+                  Assessed (Not Market)
+                </th>
+                <th scope="col" className="py-3 px-2.5">
+                  Last Transfer (Unverified)
+                </th>
+                <th scope="col" className="py-3 px-2.5">
                   Type &amp; Specs
                 </th>
-                <th scope="col" className="py-3 px-3">
-                  Ownership (Est.)
+                <th scope="col" className="py-3 px-2.5">
+                  Owner &amp; Mailing (Est.)
                 </th>
-                <th scope="col" className="py-3 px-3">
-                  Mailing / Absentee
-                </th>
-                <th scope="col" className="py-3 px-3.5 text-right">
+                <th scope="col" className="py-3 px-2.5 text-right">
                   Actions
                 </th>
               </tr>
@@ -126,10 +283,13 @@ export function PropertyTable({
             <tbody className="divide-y divide-slate-200/80 text-slate-700">
               {properties.map((prop) => {
                 const owner = prop.owner;
+                const snap = prop.assessmentSummary ?? null;
                 const hasAddress = prop.hasAuthoritativeAddress;
                 const displayAddress = hasAddress
                   ? prop.address
                   : 'Address not assigned';
+                const cleanZip = sanitizeAuthoritativeZip(prop.zip);
+                const schoolOpt = getSchoolDistrictOption(snap?.schoolDistrictCode);
 
                 const hasAnySignal =
                   Boolean(prop.codeEnforcementSummary?.primaryBadge) ||
@@ -148,11 +308,11 @@ export function PropertyTable({
                     className="bg-white hover:bg-slate-50/80 transition-colors"
                   >
                     {/* Property & Signals */}
-                    <td className="py-3.5 px-3.5 align-top space-y-1.5">
+                    <td className="py-3 px-2.5 align-top space-y-1.5">
                       <div>
                         <Link
                           href={`/properties/${prop.id}`}
-                          className={`text-sm font-semibold tracking-tight transition rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1 ${
+                          className={`text-sm font-semibold tracking-tight leading-snug transition rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1 ${
                             hasAddress
                               ? 'text-brand-navy hover:text-blue-700 hover:underline'
                               : 'text-slate-600 italic hover:text-brand-navy hover:underline'
@@ -162,13 +322,22 @@ export function PropertyTable({
                         </Link>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
                         <span className="font-mono bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded border border-slate-200 font-medium whitespace-nowrap">
                           PIN {prop.parcelId}
                         </span>
                         <span className="text-slate-500">
                           {prop.city}, {prop.state}
+                          {cleanZip ? ` ${cleanZip}` : ''}
                         </span>
+                        {schoolOpt && (
+                          <span
+                            title={`${schoolOpt.officialName} (Code ${schoolOpt.code})`}
+                            className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-50 text-slate-700 border border-slate-200 text-[10px] font-semibold whitespace-nowrap"
+                          >
+                            {schoolOpt.shortLabel}
+                          </span>
+                        )}
                       </div>
 
                       {hasAnySignal && (
@@ -194,10 +363,20 @@ export function PropertyTable({
                       )}
                     </td>
 
+                    {/* Assessed Value (Statutory Roll — Not Market Value) */}
+                    <td className="py-3 px-2.5 align-top">
+                      {renderAssessmentSummaryCell(snap)}
+                    </td>
+
+                    {/* Last Recorded Transfer (Unverified) */}
+                    <td className="py-3 px-2.5 align-top">
+                      {renderTransferSummaryCell(snap)}
+                    </td>
+
                     {/* Type & Physical Specs */}
-                    <td className="py-3.5 px-3 align-top space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200 text-[11px] font-medium whitespace-nowrap">
+                    <td className="py-3 px-2.5 align-top space-y-1">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200 text-[11px] font-medium whitespace-nowrap">
                           {formatDisplayPropertyType(prop.propertyType)}
                         </span>
                         {prop.countyClass && (
@@ -222,63 +401,53 @@ export function PropertyTable({
                         )}
                       </div>
 
-                      <div className="text-[11px] text-slate-600 tabular-nums space-y-0.5">
+                      <div className="text-[11px] text-slate-600 tabular-nums leading-snug space-y-0.5">
                         <div>
                           {prop.yearBuilt ? (
                             <span>Built {prop.yearBuilt}</span>
                           ) : (
                             <span className="text-slate-500">Year unlisted</span>
                           )}
-                          {prop.lotSizeSqFt ? (
-                            <span className="whitespace-nowrap">
-                              {' '}
-                              · Lot {prop.lotSizeSqFt.toLocaleString()}&nbsp;sq&nbsp;ft
-                            </span>
-                          ) : null}
                         </div>
-                        {(prop.condition || prop.quality) && (
-                          <div className="text-[11px] text-slate-500">
-                            {prop.condition && <span>Cond: {prop.condition}</span>}
-                            {prop.condition && prop.quality && <span> · </span>}
-                            {prop.quality && <span>Qual: {prop.quality}</span>}
+                        {prop.lotSizeSqFt ? (
+                          <div className="text-slate-500">
+                            Lot {prop.lotSizeSqFt.toLocaleString()} sq ft
                           </div>
-                        )}
+                        ) : null}
                       </div>
                     </td>
 
-                    {/* Ownership & Derived Category */}
-                    <td className="py-3.5 px-3 align-top space-y-1.5">
+                    {/* Owner, Entity & Mailing / Absentee Status */}
+                    <td className="py-3 px-2.5 align-top space-y-1.5">
                       <div className="text-xs font-medium text-slate-900 leading-snug">
                         {owner?.ownerName || 'Public Record Unspecified'}
                       </div>
-                      <OwnerClassificationBadge
-                        classification={owner?.ownerClassification}
-                      />
-                    </td>
-
-                    {/* Mailing / Absentee Status */}
-                    <td className="py-3.5 px-3 align-top space-y-1">
-                      <AbsenteeStatusBadge
-                        absenteeStatus={owner?.absenteeStatus}
-                        outOfStateStatus={owner?.outOfStateStatus}
-                      />
+                      <div className="flex flex-wrap items-center gap-1">
+                        <OwnerClassificationBadge
+                          classification={owner?.ownerClassification}
+                        />
+                        <AbsenteeStatusBadge
+                          absenteeStatus={owner?.absenteeStatus}
+                          outOfStateStatus={owner?.outOfStateStatus}
+                        />
+                      </div>
                       {owner?.hasSeparateMailingAddress && (
-                        <div className="text-[11px] text-slate-500">
+                        <div className="text-[11px] text-slate-500 leading-tight">
                           Separate mailing on file
                         </div>
                       )}
                     </td>
 
                     {/* Actions & Official County Links */}
-                    <td className="py-3.5 px-3.5 align-top text-right whitespace-nowrap">
+                    <td className="py-3 px-2.5 align-top text-right whitespace-nowrap">
                       <div className="inline-flex flex-col items-end gap-1.5">
                         <Link
                           href={`/properties/${prop.id}`}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-brand-navy border border-slate-300 text-xs font-semibold transition shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-brand-navy border border-slate-300 text-xs font-semibold transition shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1"
                         >
                           <span>View Profile</span>
                         </Link>
-                        <div className="flex items-center gap-2 text-[11px]">
+                        <div className="flex items-center gap-1.5 text-[11px]">
                           {prop.assessorUrl && (
                             <a
                               href={prop.assessorUrl}
@@ -318,10 +487,13 @@ export function PropertyTable({
       <div className="md:hidden space-y-3" aria-label="Omaha Property Results">
         {properties.map((prop) => {
           const owner = prop.owner;
+          const snap = prop.assessmentSummary ?? null;
           const hasAddress = prop.hasAuthoritativeAddress;
           const displayAddress = hasAddress
             ? prop.address
             : 'Address not assigned';
+          const cleanZip = sanitizeAuthoritativeZip(prop.zip);
+          const schoolOpt = getSchoolDistrictOption(snap?.schoolDistrictCode);
 
           const hasAnySignal =
             Boolean(prop.codeEnforcementSummary?.primaryBadge) ||
@@ -335,7 +507,7 @@ export function PropertyTable({
               key={prop.id}
               className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] space-y-3"
             >
-              {/* Card Header: Address, PIN & Type */}
+              {/* Card Header: Address, PIN, ZIP, School District & Type */}
               <div className="space-y-1.5">
                 <div className="flex items-start justify-between gap-2">
                   <Link
@@ -353,16 +525,20 @@ export function PropertyTable({
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
                   <span className="font-mono bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded border border-slate-200 font-medium">
                     PIN {prop.parcelId}
                   </span>
                   <span className="text-slate-500">
                     {prop.city}, {prop.state}
+                    {cleanZip ? ` ${cleanZip}` : ''}
                   </span>
-                  {prop.countyClass && (
-                    <span className="text-slate-500 font-mono">
-                      · Class {prop.countyClass}
+                  {schoolOpt && (
+                    <span
+                      title={`${schoolOpt.officialName} (Code ${schoolOpt.code})`}
+                      className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-50 text-slate-700 border border-slate-200 text-[10px] font-semibold"
+                    >
+                      {schoolOpt.shortLabel}
                     </span>
                   )}
                 </div>
@@ -388,7 +564,23 @@ export function PropertyTable({
                 )}
               </div>
 
-              {/* Compact Metadata Grid */}
+              {/* Condensed Assessment & Transfer Strip */}
+              <div className="grid grid-cols-2 gap-2.5 bg-blue-50/40 border border-slate-200/80 rounded-lg p-2.5 text-xs">
+                <div className="space-y-0.5 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 block">
+                    Assessed (Not Market)
+                  </span>
+                  {renderAssessmentSummaryCell(snap)}
+                </div>
+                <div className="space-y-0.5 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 block">
+                    Last Transfer (Unv.)
+                  </span>
+                  {renderTransferSummaryCell(snap)}
+                </div>
+              </div>
+
+              {/* Compact Owner & Specs Grid */}
               <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2.5 bg-slate-50 border border-slate-200/70 rounded-lg p-2.5 text-xs">
                 <div className="space-y-1 min-w-0">
                   <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 block">

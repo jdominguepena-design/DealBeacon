@@ -11,6 +11,7 @@ import { PropertyTable } from '@/components/properties/PropertyTable';
 import {
   PropertyFilters,
   MobileDiscoveryToolbar,
+  PropertySortBar,
 } from '@/components/properties/PropertyFilters';
 import { ActiveFiltersBar } from '@/components/properties/ActiveFiltersBar';
 import { DataNoticePopover } from '@/components/ui/DataNoticePopover';
@@ -20,8 +21,17 @@ import {
   DiscoveryFilterParams,
   getPaginationWindow,
 } from '@/lib/properties/filter-helpers';
+import {
+  parseAssessedValueBound,
+  parseIsoCalendarDate,
+  sanitizeAuthoritativeZip,
+  sanitizeOutOfStateStatus,
+  sanitizeSchoolDistrictCode,
+  sanitizeSortOption,
+  sanitizeTenureYears,
+} from '@/lib/properties/discovery-constants';
 import { formatShortDate } from '@/lib/code-enforcement/freshness';
-import { AlertCircle, ChevronLeft, ChevronRight } from 'lucide-react';
+import { AlertCircle, AlertTriangle, ChevronLeft, ChevronRight } from 'lucide-react';
 
 export const dynamic = 'force-dynamic';
 
@@ -39,6 +49,49 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
 
   if (params.query?.trim()) {
     repositoryFilters.query = params.query.trim();
+  }
+
+  const validZip = sanitizeAuthoritativeZip(params.zip);
+  if (validZip) {
+    repositoryFilters.zip = validZip;
+  }
+
+  const validSchoolDistrict = sanitizeSchoolDistrictCode(params.schoolDistrict);
+  if (validSchoolDistrict) {
+    repositoryFilters.schoolDistrictCode = validSchoolDistrict;
+  }
+
+  const minAssessed = parseAssessedValueBound(params.minAssessedValue);
+  const maxAssessed = parseAssessedValueBound(params.maxAssessedValue);
+  if (minAssessed !== undefined) {
+    repositoryFilters.minAssessedValue = minAssessed;
+  }
+  if (maxAssessed !== undefined) {
+    repositoryFilters.maxAssessedValue = maxAssessed;
+  }
+
+  const validOutOfState = sanitizeOutOfStateStatus(params.outOfStateStatus);
+  if (validOutOfState) {
+    repositoryFilters.outOfStateStatus = validOutOfState;
+  }
+
+  const validTransferredAfter = parseIsoCalendarDate(params.transferredAfter);
+  const validTransferredBefore = parseIsoCalendarDate(params.transferredBefore);
+  if (validTransferredAfter) {
+    repositoryFilters.transferredAfter = validTransferredAfter;
+  }
+  if (validTransferredBefore) {
+    repositoryFilters.transferredBefore = validTransferredBefore;
+  }
+
+  const validTenureYears = sanitizeTenureYears(params.minTransferTenureYears);
+  if (validTenureYears !== undefined) {
+    repositoryFilters.minTransferTenureYears = validTenureYears;
+  }
+
+  const sortBy = sanitizeSortOption(params.sortBy);
+  if (sortBy !== 'pin_asc') {
+    repositoryFilters.sortBy = sortBy;
   }
 
   if (params.propertyType && params.propertyType !== 'ALL') {
@@ -123,9 +176,30 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
     repositoryFilters.hasHistoricalOnlyDemoOrder = true;
   }
 
+  const rangeWarnings: string[] = [];
+  if (
+    minAssessed !== undefined &&
+    maxAssessed !== undefined &&
+    minAssessed > maxAssessed
+  ) {
+    rangeWarnings.push(
+      `Minimum assessed value ($${minAssessed.toLocaleString()}) exceeds maximum assessed value ($${maxAssessed.toLocaleString()}).`
+    );
+  }
+  if (
+    validTransferredAfter &&
+    validTransferredBefore &&
+    validTransferredAfter > validTransferredBefore
+  ) {
+    rangeWarnings.push(
+      `Transferred-after date (${validTransferredAfter}) is later than transferred-before date (${validTransferredBefore}).`
+    );
+  }
+
   let propertiesResult: {
     properties: RealPropertySummaryDTO[];
     meta: PaginationMeta;
+    assessmentMigrationPending?: boolean;
   } | null = null;
   let fetchError: string | null = null;
 
@@ -185,7 +259,7 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
             Omaha Property Directory
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-            Authoritative parcels inside City of Omaha municipal limits · Douglas County GIS &amp; Assessor
+            Authoritative parcels inside City of Omaha municipal limits · Douglas County GIS, Assessor &amp; NebraskaMAP
           </p>
         </div>
 
@@ -224,10 +298,29 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
         <PropertyFilters currentFilters={params} />
 
         <div className="min-w-0 space-y-4">
+          {/* Sort Selector Bar (URL-backed, visible on desktop & mobile) */}
+          <PropertySortBar currentFilters={params} />
+
+          {/* Inverted-range validation hint (non-breaking) */}
+          {rangeWarnings.length > 0 && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-0.5">
+                {rangeWarnings.map((w) => (
+                  <p key={w}>{w}</p>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Active Removable Filter Chips & Contextual Freshness Warnings */}
           <ActiveFiltersBar
             currentFilters={params}
             freshnessContext={freshnessContext}
+            assessmentMigrationPending={Boolean(propertiesResult?.assessmentMigrationPending)}
           />
 
           {/* Error State */}

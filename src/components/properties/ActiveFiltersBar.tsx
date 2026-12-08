@@ -3,13 +3,19 @@
 import React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { X, Clock, Info, FileQuestion, Landmark } from 'lucide-react';
+import { X, Clock, Info, FileQuestion, Landmark, Scale, CalendarClock, AlertTriangle } from 'lucide-react';
 import {
   buildActiveFilterChips,
   buildDiscoveryUrl,
   DiscoveryFilterParams,
   FilterChipTone,
 } from '@/lib/properties/filter-helpers';
+import {
+  excludesZeroAssessedByDefault,
+  parseAssessedValueBound,
+  parseIsoCalendarDate,
+  sanitizeTenureYears,
+} from '@/lib/properties/discovery-constants';
 import { ACTIVE_FEED_PUBLISHER_STALE_DAYS } from '@/lib/code-enforcement/freshness';
 
 interface ActiveFiltersBarProps {
@@ -20,6 +26,8 @@ interface ActiveFiltersBarProps {
     publisherDateFormatted: string | null;
     daysSinceUpdate: number | null;
   } | null;
+  /** True when the database does not yet have the Stage 19c parcel_assessment_snapshots table */
+  assessmentMigrationPending?: boolean;
 }
 
 const CHIP_TONE_CLASSES: Record<FilterChipTone, string> = {
@@ -33,9 +41,25 @@ const CHIP_TONE_CLASSES: Record<FilterChipTone, string> = {
 export function ActiveFiltersBar({
   currentFilters,
   freshnessContext,
+  assessmentMigrationPending = false,
 }: ActiveFiltersBarProps) {
   const router = useRouter();
   const chips = buildActiveFilterChips(currentFilters);
+
+  const minAssessed = parseAssessedValueBound(currentFilters.minAssessedValue);
+  const maxAssessed = parseAssessedValueBound(currentFilters.maxAssessedValue);
+  const showAssessedNotice =
+    minAssessed !== undefined || maxAssessed !== undefined;
+  const excludesZeroDefault = excludesZeroAssessedByDefault({
+    minAssessedValue: minAssessed,
+    maxAssessedValue: maxAssessed,
+  });
+
+  const showTransferNotice = Boolean(
+    sanitizeTenureYears(currentFilters.minTransferTenureYears) !== undefined ||
+      parseIsoCalendarDate(currentFilters.transferredAfter) ||
+      parseIsoCalendarDate(currentFilters.transferredBefore)
+  );
 
   const showActiveFeedNotice =
     currentFilters.codeEnforcementFilter === 'LATEST_ACTIVE_FEED' ||
@@ -57,6 +81,9 @@ export function ActiveFiltersBar({
   const showTaxSaleNotice = currentFilters.hasTaxSaleRecord === 'true';
 
   const hasContextualNotice =
+    assessmentMigrationPending ||
+    showAssessedNotice ||
+    showTransferNotice ||
     showActiveFeedNotice ||
     showHistoricalNotice ||
     showAbsentNotice ||
@@ -112,6 +139,53 @@ export function ActiveFiltersBar({
       {/* Contextual Provenance & Source Freshness Warnings */}
       {hasContextualNotice && (
         <div className="space-y-2" role="status" aria-live="polite">
+          {assessmentMigrationPending && (
+            <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 border-l-4 border-l-amber-500 text-xs text-amber-950">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <p className="leading-relaxed">
+                <strong className="font-semibold">
+                  NebraskaMAP Assessment Snapshot Pending Migration:
+                </strong>{' '}
+                This environment does not yet have the statewide assessment snapshot table migrated. Standard Omaha directory search and filters remain available.
+              </p>
+            </div>
+          )}
+
+          {showAssessedNotice && (
+            <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-blue-50/70 border border-blue-200 border-l-4 border-l-brand-navy text-xs text-slate-800">
+              <Scale className="w-4 h-4 text-brand-navy shrink-0 mt-0.5" aria-hidden="true" />
+              <p className="leading-relaxed">
+                <strong className="font-semibold text-slate-900">
+                  Statutory Assessed Roll (Not Market Value):
+                </strong>{' '}
+                Assessed value filtering uses the latest NebraskaMAP statutory roll and excludes parcels without a matched statewide snapshot.
+                {excludesZeroDefault && (
+                  <>
+                    {' '}
+                    <strong className="font-semibold text-slate-900">
+                      $0 / tax-exempt parcels are excluded by default
+                    </strong>{' '}
+                    when only a maximum assessed value is entered — set Minimum Assessed Value to{' '}
+                    <span className="font-mono font-semibold">0</span> to include them.
+                  </>
+                )}
+              </p>
+            </div>
+          )}
+
+          {showTransferNotice && (
+            <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-slate-100 border border-slate-200 border-l-4 border-l-slate-500 text-xs text-slate-800">
+              <CalendarClock className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <p className="leading-relaxed">
+                <strong className="font-semibold text-slate-900">
+                  Recorded Transfer Date &amp; Estimated Tenure Limitation:
+                </strong>{' '}
+                Filtering uses only valid NebraskaMAP recorded transfer dates and strictly excludes parcels with missing, quarantined, or unmatched transfer dates. A recorded transfer date is{' '}
+                <strong>not proof of current ownership duration</strong> — non-monetary family, trust, estate, or LLC deeds can update the date without changing beneficial ownership.
+              </p>
+            </div>
+          )}
+
           {showActiveFeedNotice && (
             <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 border-l-4 border-l-amber-500 text-xs text-amber-950">
               <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />

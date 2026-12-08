@@ -26,9 +26,27 @@ import {
   PropertyCodeEnforcementSummary,
   summarizePropertyCodeEnforcement,
 } from '../code-enforcement/freshness';
+import {
+  OutOfStateFilterValue,
+  PropertySortOption,
+  excludesZeroAssessedByDefault,
+  isSnapshotBackedSort,
+  parseAssessedValueBound,
+  resolveEffectiveTransferBounds,
+  sanitizeAuthoritativeZip,
+  sanitizeOutOfStateStatus,
+  sanitizeSchoolDistrictCode,
+  sanitizeSortOption,
+  sanitizeTenureYears,
+} from '../properties/discovery-constants';
 
 export { DISPUTED_HOTLINE_REQUEST_IDS, type HotlineInvestorRelevance };
-export type { PropertyCodeEnforcementSummary, PropertyAssessmentTransferDTO };
+export type {
+  PropertyCodeEnforcementSummary,
+  PropertyAssessmentTransferDTO,
+  PropertySortOption,
+  OutOfStateFilterValue,
+};
 
 export type AssessmentSnapshotAvailability =
   | 'AVAILABLE'
@@ -68,6 +86,18 @@ export interface EligiblePropertyFilterParams {
   hasLatestActiveFeedDemoOrder?: boolean;  // Strictly PRESENT_IN_ACTIVE_FEED & hasDemoOrder & non-closed
   hasHistoricalOnlyVacancy?: boolean;      // Strictly HISTORICAL_BASELINE_ONLY & isVacant, excluding active-feed vacancy
   hasHistoricalOnlyDemoOrder?: boolean;    // Strictly HISTORICAL_BASELINE_ONLY & hasDemoOrder, excluding active-feed demo
+  // Stage 20a: Investor Discovery filters & sorting
+  zip?: string;                            // Validated 5-digit Omaha ZIP code
+  outOfStateStatus?: OutOfStateFilterValue; // Stage 19b corrected owner mailing status (OUT_OF_STATE | IN_STATE | UNKNOWN)
+  minAssessedValue?: number;               // Latest NebraskaMAP totalAssessedValue >= min (0 explicitly includes $0/exempt)
+  maxAssessedValue?: number;               // Latest NebraskaMAP totalAssessedValue <= max (excludes $0 unless min === 0)
+  schoolDistrictCode?: string;             // Official NebraskaMAP Douglas County school district code
+  transferredAfter?: string;               // ISO YYYY-MM-DD lower bound (transferDateStatus === 'VALID' only)
+  transferredBefore?: string;              // ISO YYYY-MM-DD upper bound (transferDateStatus === 'VALID' only)
+  minTransferTenureYears?: number;         // Est. years since last valid recorded transfer (5 | 10 | 15 | 20 | 30)
+  sortBy?: PropertySortOption;             // User-selectable deterministic ordering
+  /** Optional deterministic UTC YYYY-MM-DD reference date for tenure cutoff evaluation */
+  referenceDateIso?: string;
 }
 
 /**
@@ -146,6 +176,19 @@ export function deriveDisplayOwnerClassification(
   return 'PROBABLE_INDIVIDUAL';
 }
 
+export interface PropertyAssessmentSummaryDTO {
+  assessmentYear: number;
+  totalAssessedValue: number | null;
+  valuationState: ValuationState;
+  schoolDistrictCode: string | null;
+  schoolDistrictName: string | null;
+  recordedTransferDate: string | null;
+  transferDateStatus: TransferDateStatus;
+  recordedConsideration: number | null;
+  considerationStatus: ConsiderationStatus;
+  isMultiParcelInstrument: boolean;
+}
+
 /**
  * Clean, safe DTO for real property summary in lists.
  * Strictly excludes unverified synthetic fields (scores, fake debt, fake violations).
@@ -173,6 +216,7 @@ export interface RealPropertySummaryDTO {
   hasTaxSaleRecord: boolean;
   hasPropertyConditionComplaint: boolean;
   codeEnforcementSummary: PropertyCodeEnforcementSummary;
+  assessmentSummary: PropertyAssessmentSummaryDTO | null;
   owner: {
     ownerName: string | null;
     ownerClassification: DisplayOwnerClassification;
@@ -266,13 +310,16 @@ export interface RealPropertyDetailDTO extends RealPropertySummaryDTO {
   assessmentSnapshotStatus: AssessmentSnapshotAvailability;
 }
 
+const MAX_PAGINATION_PAGE = 10000;
+
 /**
  * Clamps pagination options to safe bounds.
  */
 export function sanitizePagination(pagination?: PaginationParams): { page: number; pageSize: number; skip: number } {
-  const page = Math.max(1, Math.floor(pagination?.page ?? 1));
+  const rawPage = Math.floor(pagination?.page ?? 1);
+  const page = Math.max(1, Math.min(Number.isFinite(rawPage) ? rawPage : 1, MAX_PAGINATION_PAGE));
   const rawSize = Math.floor(pagination?.pageSize ?? 25);
-  const pageSize = Math.max(1, Math.min(rawSize, 100)); // Enforce max 100
+  const pageSize = Math.max(1, Math.min(Number.isFinite(rawSize) ? rawSize : 25, 100)); // Enforce max 100
   const skip = (page - 1) * pageSize;
   return { page, pageSize, skip };
 }
@@ -470,7 +517,52 @@ export async function getActiveCodeFeedPublisherContext(
 }
 
 /**
+ * Strict missing-table detector for unmigrated environments (e.g. TEST/production prior to
+ * `20261207172000_add_parcel_assessment_snapshots`).
+ * Matches ONLY explicit Prisma P2021 (typed queries) or P2010 + PostgreSQL SQLSTATE 42P01
+ * (parameterized raw queries). Never matches by error-message substrings so unrelated
+ * operational, timeout, permission, or column-drift errors always propagate.
+ */
+export function isPrismaMissingTableError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const code = 'code' in err ? (err as { code?: unknown }).code : undefined;
+  if (code === 'P2021') return true;
+  if (code === 'P2010' && 'meta' in err) {
+    const meta = (err as { meta?: unknown }).meta;
+    if (typeof meta === 'object' && meta !== null && 'code' in meta) {
+      return (meta as { code?: unknown }).code === '42P01';
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if any NebraskaMAP ParcelAssessmentSnapshot filter is active.
+ */
+export function hasActiveSnapshotFilters(filters?: EligiblePropertyFilterParams): boolean {
+  if (!filters) return false;
+  const minAssessed = parseAssessedValueBound(filters.minAssessedValue);
+  const maxAssessed = parseAssessedValueBound(filters.maxAssessedValue);
+  const school = sanitizeSchoolDistrictCode(filters.schoolDistrictCode);
+  const { effectiveTransferredAfter, effectiveTransferredBefore } = resolveEffectiveTransferBounds({
+    transferredAfter: filters.transferredAfter,
+    transferredBefore: filters.transferredBefore,
+    minTransferTenureYears: sanitizeTenureYears(filters.minTransferTenureYears),
+    referenceDateIso: filters.referenceDateIso,
+  });
+  return (
+    minAssessed !== undefined ||
+    maxAssessed !== undefined ||
+    school !== undefined ||
+    effectiveTransferredAfter !== undefined ||
+    effectiveTransferredBefore !== undefined
+  );
+}
+
+/**
  * Builds the strict Prisma WHERE clause enforcing INVESTOR_ELIGIBLE_WHERE.
+ * All disjunctive groups (`query`, `hasBuilding=true`) are pushed into `where.AND`
+ * so multiple filters always compose with logical AND.
  */
 export function buildPrismaWhere(filters?: EligiblePropertyFilterParams): Prisma.PropertyWhereInput {
   const where: Prisma.PropertyWhereInput = {
@@ -479,21 +571,25 @@ export function buildPrismaWhere(filters?: EligiblePropertyFilterParams): Prisma
 
   if (!filters) return where;
 
-  // Search filter across PIN, Address, or Owner Name
+  const andConditions: Prisma.PropertyWhereInput[] = [];
+
+  // Search filter across PIN, Address, or Owner Name (isolated inside AND so it composes safely with hasBuilding)
   if (filters.query) {
     const q = filters.query.trim();
     if (q) {
-      where.OR = [
-        { parcelId: { contains: q, mode: 'insensitive' } },
-        { address: { contains: q, mode: 'insensitive' } },
-        {
-          ownershipRecords: {
-            some: {
-              ownerName: { contains: q, mode: 'insensitive' },
+      andConditions.push({
+        OR: [
+          { parcelId: { contains: q, mode: 'insensitive' } },
+          { address: { contains: q, mode: 'insensitive' } },
+          {
+            ownershipRecords: {
+              some: {
+                ownerName: { contains: q, mode: 'insensitive' },
+              },
             },
           },
-        },
-      ];
+        ],
+      });
     }
   }
 
@@ -505,22 +601,21 @@ export function buildPrismaWhere(filters?: EligiblePropertyFilterParams): Prisma
     where.countyClass = filters.countyClass;
   }
 
+  const validZip = sanitizeAuthoritativeZip(filters.zip);
+  if (validZip) {
+    where.zip = validZip;
+  }
+
   if (filters.hasAuthoritativeAddress !== undefined) {
     where.hasAuthoritativeAddress = filters.hasAuthoritativeAddress;
   }
 
   if (filters.hasBuilding === true) {
-    where.OR = [
-      ...(where.OR ?? []),
-      { squareFeet: { gt: 0 } },
-      { yearBuilt: { gt: 0 } },
-    ];
+    andConditions.push({
+      OR: [{ squareFeet: { gt: 0 } }, { yearBuilt: { gt: 0 } }],
+    });
   } else if (filters.hasBuilding === false) {
-    where.AND = [
-      ...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []),
-      { squareFeet: null },
-      { yearBuilt: null },
-    ];
+    andConditions.push({ squareFeet: null }, { yearBuilt: null });
   }
 
   if (filters.minYearBuilt !== undefined || filters.maxYearBuilt !== undefined) {
@@ -531,7 +626,7 @@ export function buildPrismaWhere(filters?: EligiblePropertyFilterParams): Prisma
     };
   }
 
-  // Ownership filters
+  // Ownership filters (including Stage 19b corrected outOfStateStatus)
   const ownershipConditions: Prisma.OwnershipRecordWhereInput = {};
   let hasOwnershipFilter = false;
 
@@ -547,6 +642,12 @@ export function buildPrismaWhere(filters?: EligiblePropertyFilterParams): Prisma
 
   if (filters.corporateStatus) {
     ownershipConditions.corporateStatus = filters.corporateStatus;
+    hasOwnershipFilter = true;
+  }
+
+  const outOfState = sanitizeOutOfStateStatus(filters.outOfStateStatus);
+  if (outOfState) {
+    ownershipConditions.outOfStateStatus = outOfState;
     hasOwnershipFilter = true;
   }
 
@@ -575,6 +676,66 @@ export function buildPrismaWhere(filters?: EligiblePropertyFilterParams): Prisma
     where.ownershipRecords = {
       some: ownershipConditions,
     };
+  }
+
+  // Stage 20a: Latest valid NebraskaMAP Assessment & Transfer snapshot filters
+  const minAssessed = parseAssessedValueBound(filters.minAssessedValue);
+  const maxAssessed = parseAssessedValueBound(filters.maxAssessedValue);
+  const schoolDistrict = sanitizeSchoolDistrictCode(filters.schoolDistrictCode);
+  const { effectiveTransferredAfter, effectiveTransferredBefore } = resolveEffectiveTransferBounds({
+    transferredAfter: filters.transferredAfter,
+    transferredBefore: filters.transferredBefore,
+    minTransferTenureYears: sanitizeTenureYears(filters.minTransferTenureYears),
+    referenceDateIso: filters.referenceDateIso,
+  });
+
+  if (
+    minAssessed !== undefined ||
+    maxAssessed !== undefined ||
+    schoolDistrict !== undefined ||
+    effectiveTransferredAfter !== undefined ||
+    effectiveTransferredBefore !== undefined
+  ) {
+    const snapshotWhere: Prisma.ParcelAssessmentSnapshotWhereInput = {
+      isLatest: true,
+    };
+
+    if (minAssessed !== undefined || maxAssessed !== undefined) {
+      const valFilter: Prisma.DecimalNullableFilter = { not: null };
+      if (minAssessed !== undefined) {
+        valFilter.gte = minAssessed;
+      } else if (excludesZeroAssessedByDefault({ minAssessedValue: minAssessed, maxAssessedValue: maxAssessed })) {
+        // Max assessed without explicit min excludes $0/tax-exempt rolls by default
+        valFilter.gt = 0;
+      }
+      if (maxAssessed !== undefined) {
+        valFilter.lte = maxAssessed;
+      }
+      snapshotWhere.totalAssessedValue = valFilter;
+    }
+
+    if (schoolDistrict !== undefined) {
+      snapshotWhere.schoolDistrictCode = schoolDistrict;
+    }
+
+    if (effectiveTransferredAfter !== undefined || effectiveTransferredBefore !== undefined) {
+      // Strictly require valid source transfer date — never infer tenure on missing/quarantined dates
+      snapshotWhere.transferDateStatus = 'VALID';
+      const dateFilter: Prisma.DateTimeNullableFilter = { not: null };
+      if (effectiveTransferredAfter !== undefined) {
+        dateFilter.gte = new Date(`${effectiveTransferredAfter}T00:00:00.000Z`);
+      }
+      if (effectiveTransferredBefore !== undefined) {
+        dateFilter.lte = new Date(`${effectiveTransferredBefore}T23:59:59.999Z`);
+      }
+      snapshotWhere.recordedTransferDate = dateFilter;
+    }
+
+    andConditions.push({
+      parcelAssessmentSnapshots: {
+        some: snapshotWhere,
+      },
+    });
   }
 
   // Public record filter: Tax-Sale Snapshot Record
@@ -607,10 +768,11 @@ export function buildPrismaWhere(filters?: EligiblePropertyFilterParams): Prisma
   // Provenance-aware Code Enforcement filters
   const codeConditions = buildCodeEnforcementPrismaConditions(filters);
   if (codeConditions.length > 0) {
-    where.AND = [
-      ...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []),
-      ...codeConditions,
-    ];
+    andConditions.push(...codeConditions);
+  }
+
+  if (andConditions.length > 0) {
+    where.AND = andConditions;
   }
 
   return where;
@@ -621,7 +783,8 @@ export function buildPrismaWhere(filters?: EligiblePropertyFilterParams): Prisma
  */
 function mapToSummaryDTO(
   record: any,
-  publisherContext?: CodeEnforcementPublisherContext | null
+  publisherContext?: CodeEnforcementPublisherContext | null,
+  assessmentSummary: PropertyAssessmentSummaryDTO | null = null
 ): RealPropertySummaryDTO {
   const primaryOwner = record.ownershipRecords?.[0] ?? null;
   const primarySource = record.sourceRecords?.[0] ?? null;
@@ -679,7 +842,7 @@ function mapToSummaryDTO(
     hasAuthoritativeAddress: record.hasAuthoritativeAddress,
     city: record.city,
     state: record.state,
-    zip: record.zip || null,
+    zip: sanitizeAuthoritativeZip(record.zip) ?? null,
     propertyType: record.propertyType,
     countyClass: record.countyClass ?? null,
     yearBuilt: record.yearBuilt ?? null,
@@ -700,6 +863,7 @@ function mapToSummaryDTO(
     hasTaxSaleRecord,
     hasPropertyConditionComplaint,
     codeEnforcementSummary,
+    assessmentSummary,
     owner: primaryOwner
       ? {
           ownerName: primaryOwner.ownerName ?? null,
@@ -748,8 +912,486 @@ const CODE_VIOLATION_SUMMARY_SELECT = {
   absentFromActiveFeedAt: true,
 } as const;
 
+function buildPropertySummarySelect() {
+  return {
+    id: true,
+    parcelId: true,
+    address: true,
+    hasAuthoritativeAddress: true,
+    city: true,
+    state: true,
+    zip: true,
+    propertyType: true,
+    countyClass: true,
+    dcaAccountType: true,
+    yearBuilt: true,
+    squareFeet: true,
+    lotSizeSqFt: true,
+    condition: true,
+    quality: true,
+    latitude: true,
+    longitude: true,
+    municipalJurisdiction: true,
+    assessorUrl: true,
+    treasurerUrl: true,
+    taxLienRecords: {
+      where: { matchStatus: 'MATCHED_TO_CANONICAL_PROPERTY' },
+      take: 1,
+      select: {
+        matchStatus: true,
+      },
+    },
+    hotlineReports: {
+      where: buildConditionComplaintPrismaWhere(),
+      take: 1,
+      select: {
+        id: true,
+        requestId: true,
+        reportCategory: true,
+        problemType: true,
+        matchAuditJson: true,
+      },
+    },
+    codeViolations: {
+      select: CODE_VIOLATION_SUMMARY_SELECT,
+    },
+    ownershipRecords: {
+      take: 1,
+      select: {
+        ownerName: true,
+        mailingAddress: true,
+        isAbsentee: true,
+        isCorporate: true,
+        absenteeStatus: true,
+        corporateStatus: true,
+        outOfStateStatus: true,
+      },
+    },
+    sourceRecords: {
+      take: 1,
+      select: {
+        sourceName: true,
+        sourceRecordId: true,
+        ingestedAt: true,
+      },
+    },
+  } as const;
+}
+
 /**
- * Lists eligible Omaha properties with bounded pagination, deterministic ordering, and relational links.
+ * Deterministic Prisma orderBy for Property-native sort modes.
+ * Always ends with (parcelId ASC, id ASC) tie-breakers for stable pagination.
+ */
+export function buildPropertyNativeOrderBy(
+  sortBy: PropertySortOption
+): Prisma.PropertyOrderByWithRelationInput[] {
+  switch (sortBy) {
+    case 'year_built_desc':
+      return [{ yearBuilt: { sort: 'desc', nulls: 'last' } }, { parcelId: 'asc' }, { id: 'asc' }];
+    case 'year_built_asc':
+      return [{ yearBuilt: { sort: 'asc', nulls: 'last' } }, { parcelId: 'asc' }, { id: 'asc' }];
+    case 'address_asc':
+      return [{ hasAuthoritativeAddress: 'desc' }, { address: 'asc' }, { parcelId: 'asc' }, { id: 'asc' }];
+    case 'address_desc':
+      return [{ hasAuthoritativeAddress: 'desc' }, { address: 'desc' }, { parcelId: 'asc' }, { id: 'asc' }];
+    case 'pin_asc':
+    default:
+      return [{ parcelId: 'asc' }, { id: 'asc' }];
+  }
+}
+
+/**
+ * Batch-hydrates latest NebraskaMAP ParcelAssessmentSnapshot summaries for a single page of property IDs.
+ * Executes at most ONE query per directory page (zero N+1 queries) and fails closed strictly on
+ * Prisma P2021 for unmigrated environments while propagating all other database errors.
+ */
+export async function loadLatestAssessmentSnapshotsForIdsSafe(
+  db: PrismaClient,
+  propertyIds: string[]
+): Promise<{
+  byPropertyId: Map<string, PropertyAssessmentSummaryDTO>;
+  migrationPending: boolean;
+}> {
+  const byPropertyId = new Map<string, PropertyAssessmentSummaryDTO>();
+  if (propertyIds.length === 0) {
+    return { byPropertyId, migrationPending: false };
+  }
+  if (!db.parcelAssessmentSnapshot || typeof db.parcelAssessmentSnapshot.findMany !== 'function') {
+    return { byPropertyId, migrationPending: true };
+  }
+
+  try {
+    const snapshots = await db.parcelAssessmentSnapshot.findMany({
+      where: {
+        propertyId: { in: propertyIds },
+        isLatest: true,
+      },
+      select: {
+        propertyId: true,
+        assessmentYear: true,
+        totalAssessedValue: true,
+        valuationState: true,
+        schoolDistrictCode: true,
+        schoolDistrictName: true,
+        recordedTransferDate: true,
+        transferDateStatus: true,
+        recordedConsideration: true,
+        considerationStatus: true,
+        isMultiParcelInstrument: true,
+      },
+    });
+
+    for (const s of snapshots) {
+      byPropertyId.set(s.propertyId, {
+        assessmentYear: s.assessmentYear,
+        totalAssessedValue: toNumberOrNull(s.totalAssessedValue),
+        valuationState: (s.valuationState as ValuationState) || 'UNAVAILABLE',
+        schoolDistrictCode: s.schoolDistrictCode ?? null,
+        schoolDistrictName: s.schoolDistrictName ?? null,
+        recordedTransferDate: s.recordedTransferDate
+          ? s.recordedTransferDate.toISOString().slice(0, 10)
+          : null,
+        transferDateStatus: (s.transferDateStatus as TransferDateStatus) || 'MISSING',
+        recordedConsideration: toNumberOrNull(s.recordedConsideration),
+        considerationStatus: (s.considerationStatus as ConsiderationStatus) || 'UNAVAILABLE',
+        isMultiParcelInstrument: Boolean(s.isMultiParcelInstrument),
+      });
+    }
+
+    return { byPropertyId, migrationPending: false };
+  } catch (err: unknown) {
+    if (isPrismaMissingTableError(err)) {
+      return { byPropertyId, migrationPending: true };
+    }
+    throw err;
+  }
+}
+
+/**
+ * Parameterized SQL EXISTS fragment mirroring buildConditionComplaintPrismaWhere() 1:1.
+ * Used strictly in snapshot-backed cross-relation sorting when combining 311 filters.
+ */
+function buildConditionComplaintSqlCondition(): Prisma.Sql {
+  const disputedIds = Array.from(DISPUTED_HOTLINE_REQUEST_IDS);
+  return Prisma.sql`(
+    (hr."requestId" IS NULL OR hr."requestId" NOT IN (${Prisma.join(disputedIds)}))
+    AND (
+      hr."matchAuditJson"->>'investorRelevance' = 'POTENTIAL_PROPERTY_CONDITION'
+      OR hr."reportCategory" IN ('Litter_Waste_Recycling', 'Graffiti', 'Code/Housing Violati')
+      OR (
+        hr."reportCategory" = 'Parks_Trees_Weeds'
+        AND NOT (
+          COALESCE(hr."problemType", '') ILIKE '%park%'
+          OR COALESCE(hr."problemType", '') ILIKE '%community center%'
+        )
+      )
+    )
+    AND COALESCE(hr."reportCategory", '') NOT IN ('Animal Control', 'Public_Health')
+  )`;
+}
+
+/**
+ * Builds strictly parameterized `Prisma.sql` COUNT and ID-page queries for snapshot-backed sorting
+ * (`assessed_desc`, `assessed_asc`, `transfer_desc`, `transfer_asc`).
+ *
+ * Security & Correctness Guarantees:
+ * - Zero raw string interpolation of user inputs: every dynamic value is bound via Prisma.sql.
+ * - Unconditionally enforces `p."municipalJurisdiction" = 'INSIDE_OMAHA'`.
+ * - Uses `LEFT JOIN` when no snapshot filter is active so all 931 unmatched Omaha parcels remain
+ *   accessible and sink deterministically to the end via `NULLS LAST`.
+ * - Upgrades to `INNER JOIN` when snapshot filters are active so PostgreSQL can leverage snapshot indexes.
+ */
+export function buildSnapshotSortSqlQueries(
+  filters: EligiblePropertyFilterParams | undefined,
+  sortBy: PropertySortOption,
+  pagination: { skip: number; pageSize: number }
+): {
+  countSql: Prisma.Sql;
+  idsSql: Prisma.Sql;
+} {
+  const snapshotFiltersActive = hasActiveSnapshotFilters(filters);
+  const whereClauses: Prisma.Sql[] = [
+    Prisma.sql`p."municipalJurisdiction" = 'INSIDE_OMAHA'`,
+  ];
+
+  if (filters) {
+    if (filters.query) {
+      const q = filters.query.trim();
+      if (q) {
+        const pattern = `%${q}%`;
+        whereClauses.push(
+          Prisma.sql`(
+            p."parcelId" ILIKE ${pattern}
+            OR p."address" ILIKE ${pattern}
+            OR EXISTS (
+              SELECT 1 FROM "ownership_records" oq
+              WHERE oq."propertyId" = p."id" AND oq."ownerName" ILIKE ${pattern}
+            )
+          )`
+        );
+      }
+    }
+
+    if (filters.propertyType && filters.propertyType !== 'ALL') {
+      whereClauses.push(Prisma.sql`p."propertyType" = ${filters.propertyType}`);
+    }
+
+    if (filters.countyClass && filters.countyClass !== 'ALL') {
+      whereClauses.push(Prisma.sql`p."countyClass" = ${filters.countyClass}`);
+    }
+
+    const validZip = sanitizeAuthoritativeZip(filters.zip);
+    if (validZip) {
+      whereClauses.push(Prisma.sql`p."zip" = ${validZip}`);
+    }
+
+    if (filters.hasAuthoritativeAddress !== undefined) {
+      whereClauses.push(
+        Prisma.sql`p."hasAuthoritativeAddress" = ${filters.hasAuthoritativeAddress}`
+      );
+    }
+
+    if (filters.hasBuilding === true) {
+      whereClauses.push(Prisma.sql`(p."squareFeet" > 0 OR p."yearBuilt" > 0)`);
+    } else if (filters.hasBuilding === false) {
+      whereClauses.push(Prisma.sql`(p."squareFeet" IS NULL AND p."yearBuilt" IS NULL)`);
+    }
+
+    if (filters.minYearBuilt !== undefined) {
+      whereClauses.push(Prisma.sql`p."yearBuilt" >= ${filters.minYearBuilt}`);
+    }
+    if (filters.maxYearBuilt !== undefined) {
+      whereClauses.push(Prisma.sql`p."yearBuilt" <= ${filters.maxYearBuilt}`);
+    }
+
+    // Ownership predicates composed inside a single EXISTS subquery (mirrors ownershipRecords.some)
+    const ownerClauses: Prisma.Sql[] = [Prisma.sql`o."propertyId" = p."id"`];
+    let hasOwnerClause = false;
+
+    if (filters.isAbsentee !== undefined) {
+      ownerClauses.push(Prisma.sql`o."isAbsentee" = ${filters.isAbsentee}`);
+      hasOwnerClause = true;
+    }
+    if (filters.isCorporate !== undefined) {
+      ownerClauses.push(Prisma.sql`o."isCorporate" = ${filters.isCorporate}`);
+      hasOwnerClause = true;
+    }
+    if (filters.corporateStatus) {
+      ownerClauses.push(Prisma.sql`o."corporateStatus" = ${filters.corporateStatus}`);
+      hasOwnerClause = true;
+    }
+    const outOfState = sanitizeOutOfStateStatus(filters.outOfStateStatus);
+    if (outOfState) {
+      ownerClauses.push(Prisma.sql`o."outOfStateStatus" = ${outOfState}`);
+      hasOwnerClause = true;
+    }
+    if (filters.absenteeStatus) {
+      if (
+        filters.absenteeStatus === 'ABSENTEE' ||
+        filters.absenteeStatus === 'LIKELY_ABSENTEE_ESTIMATED'
+      ) {
+        ownerClauses.push(
+          Prisma.sql`o."absenteeStatus" IN ('LIKELY_ABSENTEE_ESTIMATED', 'ABSENTEE')`
+        );
+      } else if (
+        filters.absenteeStatus === 'OWNER_OCCUPIED' ||
+        filters.absenteeStatus === 'OWNER_OCCUPIED_ESTIMATED'
+      ) {
+        ownerClauses.push(
+          Prisma.sql`o."absenteeStatus" IN ('OWNER_OCCUPIED_ESTIMATED', 'OWNER_OCCUPIED')`
+        );
+      } else {
+        ownerClauses.push(Prisma.sql`o."absenteeStatus" = ${filters.absenteeStatus}`);
+      }
+      hasOwnerClause = true;
+    }
+
+    if (hasOwnerClause) {
+      whereClauses.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM "ownership_records" o WHERE ${Prisma.join(ownerClauses, ' AND ')})`
+      );
+    }
+
+    // Snapshot predicates (evaluated directly against joined latest snapshot `s`)
+    const minAssessed = parseAssessedValueBound(filters.minAssessedValue);
+    const maxAssessed = parseAssessedValueBound(filters.maxAssessedValue);
+    if (minAssessed !== undefined || maxAssessed !== undefined) {
+      whereClauses.push(Prisma.sql`s."totalAssessedValue" IS NOT NULL`);
+      if (minAssessed !== undefined) {
+        whereClauses.push(Prisma.sql`s."totalAssessedValue" >= ${minAssessed}`);
+      } else if (
+        excludesZeroAssessedByDefault({
+          minAssessedValue: minAssessed,
+          maxAssessedValue: maxAssessed,
+        })
+      ) {
+        whereClauses.push(Prisma.sql`s."totalAssessedValue" > 0`);
+      }
+      if (maxAssessed !== undefined) {
+        whereClauses.push(Prisma.sql`s."totalAssessedValue" <= ${maxAssessed}`);
+      }
+    }
+
+    const schoolDistrict = sanitizeSchoolDistrictCode(filters.schoolDistrictCode);
+    if (schoolDistrict !== undefined) {
+      whereClauses.push(Prisma.sql`s."schoolDistrictCode" = ${schoolDistrict}`);
+    }
+
+    const { effectiveTransferredAfter, effectiveTransferredBefore } =
+      resolveEffectiveTransferBounds({
+        transferredAfter: filters.transferredAfter,
+        transferredBefore: filters.transferredBefore,
+        minTransferTenureYears: sanitizeTenureYears(filters.minTransferTenureYears),
+        referenceDateIso: filters.referenceDateIso,
+      });
+
+    if (effectiveTransferredAfter !== undefined || effectiveTransferredBefore !== undefined) {
+      whereClauses.push(Prisma.sql`s."transferDateStatus" = 'VALID'`);
+      whereClauses.push(Prisma.sql`s."recordedTransferDate" IS NOT NULL`);
+      if (effectiveTransferredAfter !== undefined) {
+        whereClauses.push(
+          Prisma.sql`s."recordedTransferDate" >= ${new Date(`${effectiveTransferredAfter}T00:00:00.000Z`)}`
+        );
+      }
+      if (effectiveTransferredBefore !== undefined) {
+        whereClauses.push(
+          Prisma.sql`s."recordedTransferDate" <= ${new Date(`${effectiveTransferredBefore}T23:59:59.999Z`)}`
+        );
+      }
+    }
+
+    // Tax-Sale Snapshot predicate
+    if (filters.hasTaxSaleRecord === true) {
+      whereClauses.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM "tax_lien_records" tl WHERE tl."propertyId" = p."id" AND tl."matchStatus" = 'MATCHED_TO_CANONICAL_PROPERTY')`
+      );
+    } else if (filters.hasTaxSaleRecord === false) {
+      whereClauses.push(
+        Prisma.sql`NOT EXISTS (SELECT 1 FROM "tax_lien_records" tl WHERE tl."propertyId" = p."id" AND tl."matchStatus" = 'MATCHED_TO_CANONICAL_PROPERTY')`
+      );
+    }
+
+    // 311 Property-Condition Complaint predicate
+    if (filters.hasPropertyConditionComplaint === true) {
+      whereClauses.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM "hotline_reports" hr WHERE hr."propertyId" = p."id" AND ${buildConditionComplaintSqlCondition()})`
+      );
+    } else if (filters.hasPropertyConditionComplaint === false) {
+      whereClauses.push(
+        Prisma.sql`NOT EXISTS (SELECT 1 FROM "hotline_reports" hr WHERE hr."propertyId" = p."id" AND ${buildConditionComplaintSqlCondition()})`
+      );
+    }
+
+    // Provenance-aware Code Enforcement predicates (exact parity with buildCodeEnforcementPrismaConditions)
+    const closedStagesSql = Prisma.join(CLOSED_STAGES_ARRAY);
+    if (filters.codeEnforcementFilter === 'LATEST_ACTIVE_FEED') {
+      whereClauses.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+      );
+    } else if (filters.codeEnforcementFilter === 'ABSENT_FROM_ACTIVE_FEED') {
+      whereClauses.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'ABSENT_FROM_LATEST_ACTIVE' AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+      );
+    } else if (filters.codeEnforcementFilter === 'HISTORICAL_ONLY') {
+      whereClauses.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'HISTORICAL_BASELINE_ONLY')`
+      );
+      whereClauses.push(
+        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+      );
+    } else if (filters.codeEnforcementFilter === 'ANY_CODE_CASE') {
+      whereClauses.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id")`
+      );
+    }
+
+    if (filters.hasLatestActiveFeedVacancy === true) {
+      whereClauses.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."isVacant" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+      );
+    } else if (filters.hasLatestActiveFeedVacancy === false) {
+      whereClauses.push(
+        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."isVacant" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+      );
+    }
+
+    if (filters.hasLatestActiveFeedDemoOrder === true) {
+      whereClauses.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."hasDemoOrder" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+      );
+    } else if (filters.hasLatestActiveFeedDemoOrder === false) {
+      whereClauses.push(
+        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."hasDemoOrder" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+      );
+    }
+
+    if (filters.hasHistoricalOnlyVacancy === true) {
+      whereClauses.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'HISTORICAL_BASELINE_ONLY' AND cv."isVacant" = true)`
+      );
+      whereClauses.push(
+        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."isVacant" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+      );
+    }
+
+    if (filters.hasHistoricalOnlyDemoOrder === true) {
+      whereClauses.push(
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'HISTORICAL_BASELINE_ONLY' AND cv."hasDemoOrder" = true)`
+      );
+      whereClauses.push(
+        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."hasDemoOrder" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+      );
+    }
+  }
+
+  const joinClause = snapshotFiltersActive
+    ? Prisma.sql`INNER JOIN "parcel_assessment_snapshots" s ON s."propertyId" = p."id" AND s."isLatest" = true`
+    : Prisma.sql`LEFT JOIN "parcel_assessment_snapshots" s ON s."propertyId" = p."id" AND s."isLatest" = true`;
+
+  const whereSql = Prisma.join(whereClauses, ' AND ');
+
+  let orderBySql: Prisma.Sql;
+  switch (sortBy) {
+    case 'assessed_desc':
+      orderBySql = Prisma.sql`s."totalAssessedValue" DESC NULLS LAST, p."parcelId" ASC, p."id" ASC`;
+      break;
+    case 'assessed_asc':
+      orderBySql = Prisma.sql`s."totalAssessedValue" ASC NULLS LAST, p."parcelId" ASC, p."id" ASC`;
+      break;
+    case 'transfer_desc':
+      orderBySql = Prisma.sql`CASE WHEN s."transferDateStatus" = 'VALID' THEN s."recordedTransferDate" ELSE NULL END DESC NULLS LAST, p."parcelId" ASC, p."id" ASC`;
+      break;
+    case 'transfer_asc':
+      orderBySql = Prisma.sql`CASE WHEN s."transferDateStatus" = 'VALID' THEN s."recordedTransferDate" ELSE NULL END ASC NULLS LAST, p."parcelId" ASC, p."id" ASC`;
+      break;
+    default:
+      orderBySql = Prisma.sql`p."parcelId" ASC, p."id" ASC`;
+      break;
+  }
+
+  const countSql = Prisma.sql`
+    SELECT COUNT(*)::bigint AS total
+    FROM "properties" p
+    ${joinClause}
+    WHERE ${whereSql}
+  `;
+
+  const idsSql = Prisma.sql`
+    SELECT p."id"
+    FROM "properties" p
+    ${joinClause}
+    WHERE ${whereSql}
+    ORDER BY ${orderBySql}
+    LIMIT ${pagination.pageSize}
+    OFFSET ${pagination.skip}
+  `;
+
+  return { countSql, idsSql };
+}
+
+/**
+ * Lists eligible Omaha properties with bounded pagination, deterministic user-selectable ordering,
+ * relational links, and batched NebraskaMAP assessment/transfer summaries (zero N+1 queries).
  */
 export async function listEligibleProperties(
   filters?: EligiblePropertyFilterParams,
@@ -759,104 +1401,156 @@ export async function listEligibleProperties(
   properties: RealPropertySummaryDTO[];
   meta: PaginationMeta;
   codeEnforcementPublisherContext: CodeEnforcementPublisherContext | null;
+  assessmentMigrationPending?: boolean;
 }> {
   const { page, pageSize, skip } = sanitizePagination(pagination);
-  const where = buildPrismaWhere(filters);
+  const sortBy = sanitizeSortOption(filters?.sortBy);
+  const summarySelect = buildPropertySummarySelect();
 
-  // Parallel query for count, paginated items, and active-feed publisher freshness metadata
-  const [totalRecords, records, publisherContext] = await Promise.all([
-    db.property.count({ where }),
-    db.property.findMany({
-      where,
+  // Path A: Snapshot-backed cross-relation sorting via parameterized two-step ID-page + hydration
+  if (isSnapshotBackedSort(sortBy) && typeof db.$queryRaw === 'function') {
+    const { countSql, idsSql } = buildSnapshotSortSqlQueries(filters, sortBy, {
       skip,
-      take: pageSize,
-      orderBy: [
-        { parcelId: 'asc' }, // Primary deterministic order preserving PIN sequence
-        { id: 'asc' },       // Tie-breaker
-      ],
-      select: {
-        id: true,
-        parcelId: true,
-        address: true,
-        hasAuthoritativeAddress: true,
-        city: true,
-        state: true,
-        zip: true,
-        propertyType: true,
-        countyClass: true,
-        dcaAccountType: true,
-        yearBuilt: true,
-        squareFeet: true,
-        lotSizeSqFt: true,
-        condition: true,
-        quality: true,
-        latitude: true,
-        longitude: true,
-        municipalJurisdiction: true,
-        assessorUrl: true,
-        treasurerUrl: true,
-        taxLienRecords: {
-          where: { matchStatus: 'MATCHED_TO_CANONICAL_PROPERTY' },
-          take: 1,
-          select: {
-            matchStatus: true,
-          },
-        },
-        hotlineReports: {
-          where: buildConditionComplaintPrismaWhere(),
-          take: 1,
-          select: {
-            id: true,
-            requestId: true,
-            reportCategory: true,
-            problemType: true,
-            matchAuditJson: true,
-          },
-        },
-        codeViolations: {
-          select: CODE_VIOLATION_SUMMARY_SELECT,
-        },
-        ownershipRecords: {
-          take: 1,
-          select: {
-            ownerName: true,
-            mailingAddress: true,
-            isAbsentee: true,
-            isCorporate: true,
-            absenteeStatus: true,
-            corporateStatus: true,
-            outOfStateStatus: true,
-          },
-        },
-        sourceRecords: {
-          take: 1,
-          select: {
-            sourceName: true,
-            sourceRecordId: true,
-            ingestedAt: true,
-          },
-        },
-      },
-    }),
-    getActiveCodeFeedPublisherContext(db),
-  ]);
+      pageSize,
+    });
 
-  const totalPages = Math.ceil(totalRecords / pageSize);
+    try {
+      const [countRows, idRows, publisherContext] = await Promise.all([
+        db.$queryRaw<Array<{ total: bigint | number }>>(countSql),
+        db.$queryRaw<Array<{ id: string }>>(idsSql),
+        getActiveCodeFeedPublisherContext(db),
+      ]);
 
-  const meta: PaginationMeta = {
-    page,
-    pageSize,
-    totalRecords,
-    totalPages,
-    hasPreviousPage: page > 1,
-    hasNextPage: page < totalPages,
-  };
+      const totalRecords = Number(countRows[0]?.total ?? 0);
+      const pageIds = idRows.map((r) => r.id);
 
-  return {
-    properties: records.map((r) => mapToSummaryDTO(r, publisherContext)),
-    meta,
-    codeEnforcementPublisherContext: publisherContext,
-  };
+      let orderedRecords: any[] = [];
+      let assessmentByProp = new Map<string, PropertyAssessmentSummaryDTO>();
+      let migrationPending = false;
+
+      if (pageIds.length > 0) {
+        const [hydratedRecords, snapshotLoad] = await Promise.all([
+          db.property.findMany({
+            where: { id: { in: pageIds }, ...INVESTOR_ELIGIBLE_WHERE },
+            select: summarySelect,
+          }),
+          loadLatestAssessmentSnapshotsForIdsSafe(db, pageIds),
+        ]);
+
+        const byId = new Map(hydratedRecords.map((r) => [r.id, r]));
+        orderedRecords = pageIds
+          .map((id) => byId.get(id))
+          .filter((r): r is NonNullable<typeof r> => Boolean(r));
+        assessmentByProp = snapshotLoad.byPropertyId;
+        migrationPending = snapshotLoad.migrationPending;
+      }
+
+      const totalPages = Math.ceil(totalRecords / pageSize);
+      return {
+        properties: orderedRecords.map((r) =>
+          mapToSummaryDTO(r, publisherContext, assessmentByProp.get(r.id) ?? null)
+        ),
+        meta: {
+          page,
+          pageSize,
+          totalRecords,
+          totalPages,
+          hasPreviousPage: page > 1,
+          hasNextPage: page < totalPages,
+        },
+        codeEnforcementPublisherContext: publisherContext,
+        assessmentMigrationPending: migrationPending,
+      };
+    } catch (err: unknown) {
+      if (isPrismaMissingTableError(err)) {
+        // Unmigrated environment (e.g. TEST/prod before Stage 19c migration):
+        // If snapshot filters were requested, return honest 0 results; otherwise degrade sort cleanly to PIN order.
+        if (hasActiveSnapshotFilters(filters)) {
+          const publisherContext = await getActiveCodeFeedPublisherContext(db);
+          return {
+            properties: [],
+            meta: {
+              page,
+              pageSize,
+              totalRecords: 0,
+              totalPages: 0,
+              hasPreviousPage: false,
+              hasNextPage: false,
+            },
+            codeEnforcementPublisherContext: publisherContext,
+            assessmentMigrationPending: true,
+          };
+        }
+        const fallback = await listEligibleProperties(
+          { ...filters, sortBy: 'pin_asc' },
+          pagination,
+          db
+        );
+        return { ...fallback, assessmentMigrationPending: true };
+      }
+      throw err;
+    }
+  }
+
+  // Path B: Property-native sorting via typed Prisma query + single batched snapshot hydration
+  const where = buildPrismaWhere(filters);
+  const orderBy = buildPropertyNativeOrderBy(sortBy);
+
+  try {
+    const [totalRecords, records, publisherContext] = await Promise.all([
+      db.property.count({ where }),
+      db.property.findMany({
+        where,
+        skip,
+        take: pageSize,
+        orderBy,
+        select: summarySelect,
+      }),
+      getActiveCodeFeedPublisherContext(db),
+    ]);
+
+    const pageIds = records.map((r) => r.id);
+    const { byPropertyId, migrationPending } =
+      await loadLatestAssessmentSnapshotsForIdsSafe(db, pageIds);
+
+    const totalPages = Math.ceil(totalRecords / pageSize);
+
+    const meta: PaginationMeta = {
+      page,
+      pageSize,
+      totalRecords,
+      totalPages,
+      hasPreviousPage: page > 1,
+      hasNextPage: page < totalPages,
+    };
+
+    return {
+      properties: records.map((r) =>
+        mapToSummaryDTO(r, publisherContext, byPropertyId.get(r.id) ?? null)
+      ),
+      meta,
+      codeEnforcementPublisherContext: publisherContext,
+      assessmentMigrationPending: migrationPending,
+    };
+  } catch (err: unknown) {
+    if (isPrismaMissingTableError(err)) {
+      const publisherContext = await getActiveCodeFeedPublisherContext(db);
+      return {
+        properties: [],
+        meta: {
+          page,
+          pageSize,
+          totalRecords: 0,
+          totalPages: 0,
+          hasPreviousPage: false,
+          hasNextPage: false,
+        },
+        codeEnforcementPublisherContext: publisherContext,
+        assessmentMigrationPending: true,
+      };
+    }
+    throw err;
+  }
 }
 
 /**
