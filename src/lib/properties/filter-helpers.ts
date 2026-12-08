@@ -1,9 +1,21 @@
 /**
  * Pure URL-filter, active-chip, and pagination helpers for /properties discovery.
- * Strictly preserves all 15 repository query parameters without altering query semantics.
+ * Strictly preserves all 15 pre-existing repository query parameters and adds
+ * Stage 20a investor discovery filters + sorting without breaking backward compatibility.
  */
 
 import { formatDisplayPropertyType, normalizeSearchQuery } from '@/lib/ui-helpers';
+import {
+  excludesZeroAssessedByDefault,
+  getSchoolDistrictOption,
+  parseAssessedValueBound,
+  parseIsoCalendarDate,
+  sanitizeAuthoritativeZip,
+  sanitizeOutOfStateStatus,
+  sanitizeSchoolDistrictCode,
+  sanitizeSortOption,
+  sanitizeTenureYears,
+} from '@/lib/properties/discovery-constants';
 
 export interface DiscoveryFilterParams {
   query?: string;
@@ -21,6 +33,16 @@ export interface DiscoveryFilterParams {
   hasLatestActiveFeedDemoOrder?: string;
   hasHistoricalOnlyVacancy?: string;
   hasHistoricalOnlyDemoOrder?: string;
+  // Stage 20a Investor Discovery URL params
+  zip?: string;
+  schoolDistrict?: string;
+  minAssessedValue?: string;
+  maxAssessedValue?: string;
+  outOfStateStatus?: string;
+  transferredAfter?: string;
+  transferredBefore?: string;
+  minTransferTenureYears?: string;
+  sortBy?: string;
 }
 
 export type FilterChipTone = 'navy' | 'neutral' | 'rose' | 'amber' | 'sky';
@@ -34,6 +56,14 @@ export interface ActiveFilterChip {
 
 export const ALL_DISCOVERY_FILTER_KEYS: ReadonlyArray<keyof DiscoveryFilterParams> = [
   'query',
+  'zip',
+  'schoolDistrict',
+  'minAssessedValue',
+  'maxAssessedValue',
+  'outOfStateStatus',
+  'transferredAfter',
+  'transferredBefore',
+  'minTransferTenureYears',
   'propertyType',
   'hasBuilding',
   'minYearBuilt',
@@ -48,6 +78,7 @@ export const ALL_DISCOVERY_FILTER_KEYS: ReadonlyArray<keyof DiscoveryFilterParam
   'hasLatestActiveFeedDemoOrder',
   'hasHistoricalOnlyVacancy',
   'hasHistoricalOnlyDemoOrder',
+  'sortBy',
 ];
 
 const CODE_FILTER_LABELS: Record<string, { label: string; tone: FilterChipTone }> = {
@@ -77,8 +108,34 @@ const ABSENTEE_LABELS: Record<string, string> = {
   UNKNOWN: 'Absentee Unconfirmed',
 };
 
+const OUT_OF_STATE_LABELS: Record<string, { label: string; tone: FilterChipTone }> = {
+  OUT_OF_STATE: {
+    label: 'Out-of-State Mailing (Est.)',
+    tone: 'amber',
+  },
+  IN_STATE: {
+    label: 'In-State Mailing (Est.)',
+    tone: 'neutral',
+  },
+  UNKNOWN: {
+    label: 'Mailing State Unconfirmed',
+    tone: 'neutral',
+  },
+};
+
+function formatCompactDollar(amount: number): string {
+  if (amount >= 1_000_000 && amount % 100_000 === 0) {
+    return `$${(amount / 1_000_000).toFixed(amount % 1_000_000 === 0 ? 0 : 1)}M`;
+  }
+  if (amount >= 1_000 && amount % 1_000 === 0) {
+    return `$${Math.round(amount / 1_000)}k`;
+  }
+  return `$${amount.toLocaleString('en-US')}`;
+}
+
 /**
  * Produces human-readable, provenance-accurate removable chips for every active filter.
+ * Note: `sortBy` is controlled via the Sort selector and is intentionally not shown as a filter chip.
  */
 export function buildActiveFilterChips(
   filters: DiscoveryFilterParams
@@ -92,6 +149,82 @@ export function buildActiveFilterChips(
       label: `Search: "${normalizedQuery}"`,
       paramKeys: ['query'],
       tone: 'navy',
+    });
+  }
+
+  const validZip = sanitizeAuthoritativeZip(filters.zip);
+  if (validZip) {
+    chips.push({
+      id: 'zip',
+      label: `ZIP: ${validZip}`,
+      paramKeys: ['zip'],
+      tone: 'navy',
+    });
+  }
+
+  const validDistrict = sanitizeSchoolDistrictCode(filters.schoolDistrict);
+  if (validDistrict) {
+    const distOpt = getSchoolDistrictOption(validDistrict);
+    chips.push({
+      id: 'schoolDistrict',
+      label: `School: ${distOpt ? distOpt.shortLabel : validDistrict}`,
+      paramKeys: ['schoolDistrict'],
+      tone: 'navy',
+    });
+  }
+
+  const minAssessed = parseAssessedValueBound(filters.minAssessedValue);
+  const maxAssessed = parseAssessedValueBound(filters.maxAssessedValue);
+  if (minAssessed !== undefined || maxAssessed !== undefined) {
+    const exclZero = excludesZeroAssessedByDefault({
+      minAssessedValue: minAssessed,
+      maxAssessedValue: maxAssessed,
+    });
+    const rangeLabel =
+      minAssessed !== undefined && maxAssessed !== undefined
+        ? `Assessed: ${formatCompactDollar(minAssessed)}–${formatCompactDollar(maxAssessed)}${
+            minAssessed === 0 ? ' (incl. $0)' : ''
+          }`
+        : minAssessed !== undefined
+        ? `Assessed: ${formatCompactDollar(minAssessed)}+${
+            minAssessed === 0 ? ' (incl. $0)' : ''
+          }`
+        : `Assessed: ≤${formatCompactDollar(maxAssessed!)}${
+            exclZero ? ' (excl. $0)' : ''
+          }`;
+
+    chips.push({
+      id: 'assessedValue',
+      label: rangeLabel,
+      paramKeys: ['minAssessedValue', 'maxAssessedValue'],
+      tone: 'navy',
+    });
+  }
+
+  const validTenure = sanitizeTenureYears(filters.minTransferTenureYears);
+  if (validTenure !== undefined) {
+    chips.push({
+      id: 'minTransferTenureYears',
+      label: `Last Transfer: ${validTenure}+ yrs ago (Est.)`,
+      paramKeys: ['minTransferTenureYears'],
+      tone: 'neutral',
+    });
+  }
+
+  const afterDate = parseIsoCalendarDate(filters.transferredAfter);
+  const beforeDate = parseIsoCalendarDate(filters.transferredBefore);
+  if (afterDate || beforeDate) {
+    const dateLabel =
+      afterDate && beforeDate
+        ? `Transferred: ${afterDate}–${beforeDate}`
+        : afterDate
+        ? `Transferred: ≥${afterDate}`
+        : `Transferred: ≤${beforeDate}`;
+    chips.push({
+      id: 'transferDate',
+      label: dateLabel,
+      paramKeys: ['transferredAfter', 'transferredBefore'],
+      tone: 'neutral',
     });
   }
 
@@ -166,6 +299,17 @@ export function buildActiveFilterChips(
       label: ABSENTEE_LABELS[filters.absenteeStatus],
       paramKeys: ['absenteeStatus'],
       tone: 'neutral',
+    });
+  }
+
+  const validOutOfState = sanitizeOutOfStateStatus(filters.outOfStateStatus);
+  if (validOutOfState && OUT_OF_STATE_LABELS[validOutOfState]) {
+    const cfg = OUT_OF_STATE_LABELS[validOutOfState];
+    chips.push({
+      id: 'outOfStateStatus',
+      label: cfg.label,
+      paramKeys: ['outOfStateStatus'],
+      tone: cfg.tone,
     });
   }
 
@@ -250,6 +394,7 @@ export function countActiveDrawerFilters(filters: DiscoveryFilterParams): number
 /**
  * Builds a clean /properties URL from a DiscoveryFilterParams object and optional overrides.
  * Always resets `page` unless explicitly supplied via `page`.
+ * Preserves active `sortBy` across pagination and filter edits (omitting default `pin_asc`).
  */
 export function buildDiscoveryUrl(
   base: DiscoveryFilterParams,
@@ -269,6 +414,13 @@ export function buildDiscoveryUrl(
   for (const key of ALL_DISCOVERY_FILTER_KEYS) {
     const raw = merged[key];
     if (!raw || raw === 'ALL') continue;
+    if (key === 'sortBy') {
+      const cleanSort = sanitizeSortOption(raw);
+      if (cleanSort !== 'pin_asc') {
+        params.set(key, cleanSort);
+      }
+      continue;
+    }
     const trimmed = key === 'query' ? normalizeSearchQuery(raw) : raw.trim();
     if (trimmed) {
       params.set(key, trimmed);
