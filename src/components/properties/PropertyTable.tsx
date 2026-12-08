@@ -73,7 +73,7 @@ function renderAssessmentSummaryCell(snap: PropertyAssessmentSummaryDTO | null) 
         <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-300 text-[11px] font-semibold tabular-nums whitespace-nowrap">
           $0 · Exempt
         </span>
-        <span className="text-[10px] text-slate-500 block whitespace-nowrap">
+        <span className="text-[10px] text-slate-500 block leading-tight">
           {snap.assessmentYear} statutory roll
         </span>
       </div>
@@ -84,7 +84,7 @@ function renderAssessmentSummaryCell(snap: PropertyAssessmentSummaryDTO | null) 
     return (
       <div className="space-y-0.5">
         <span className="text-xs italic text-slate-500 block">Unavailable</span>
-        <span className="text-[10px] text-slate-500 block">
+        <span className="text-[10px] text-slate-500 block leading-tight">
           {snap.assessmentYear} roll
         </span>
       </div>
@@ -96,7 +96,7 @@ function renderAssessmentSummaryCell(snap: PropertyAssessmentSummaryDTO | null) 
       <div className="text-xs font-bold text-slate-900 tabular-nums whitespace-nowrap">
         {formatWholeUsd(snap.totalAssessedValue)}
       </div>
-      <span className="text-[10px] text-slate-500 block whitespace-nowrap">
+      <span className="text-[10px] text-slate-500 block leading-tight">
         {snap.assessmentYear} assessed (not market)
       </span>
     </div>
@@ -132,24 +132,28 @@ function renderTransferSummaryCell(snap: PropertyAssessmentSummaryDTO | null) {
     snap.recordedConsideration !== null
   ) {
     considerationNode = (
-      <span className="text-[11px] text-slate-600 tabular-nums block whitespace-nowrap">
-        {formatWholeUsd(snap.recordedConsideration)}{' '}
-        <span className="text-[10px] text-slate-500">(rec. unverified)</span>
-      </span>
+      <div className="leading-tight">
+        <span className="text-[11px] font-medium text-slate-700 tabular-nums block whitespace-nowrap">
+          {formatWholeUsd(snap.recordedConsideration)}
+        </span>
+        <span className="text-[10px] text-slate-500 block">(rec. unverified)</span>
+      </div>
     );
   } else if (
     snap.considerationStatus === 'NOMINAL_UNDER_100' &&
     snap.recordedConsideration !== null
   ) {
     considerationNode = (
-      <span className="text-[11px] text-amber-900 tabular-nums block whitespace-nowrap">
-        {formatWholeUsd(snap.recordedConsideration)}{' '}
-        <span className="text-[10px]">(nominal)</span>
-      </span>
+      <div className="leading-tight">
+        <span className="text-[11px] font-medium text-amber-900 tabular-nums block whitespace-nowrap">
+          {formatWholeUsd(snap.recordedConsideration)}{' '}
+          <span className="text-[10px]">(nominal)</span>
+        </span>
+      </div>
     );
   } else if (snap.considerationStatus === 'ZERO_OR_NON_MONETARY') {
     considerationNode = (
-      <span className="text-[10px] text-slate-500 block whitespace-nowrap">
+      <span className="text-[10px] text-slate-500 block leading-tight">
         $0 / Non-monetary
       </span>
     );
@@ -252,26 +256,26 @@ export function PropertyTable({
     <div className="space-y-3">
       {/* Desktop & Tablet Data Table (md+) */}
       <div className="hidden md:block bg-white border border-slate-200 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto" data-testid="desktop-property-table-scroll">
           <table className="w-full text-left text-xs border-collapse">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-[11px] font-semibold uppercase tracking-wider">
-                <th scope="col" className="py-3 px-3.5">
+                <th scope="col" className="py-3 px-2.5">
                   Property &amp; Signals
                 </th>
-                <th scope="col" className="py-3 px-3">
+                <th scope="col" className="py-3 px-2.5">
                   Assessed (Not Market)
                 </th>
-                <th scope="col" className="py-3 px-3">
+                <th scope="col" className="py-3 px-2.5">
                   Last Transfer (Unverified)
                 </th>
-                <th scope="col" className="py-3 px-3">
+                <th scope="col" className="py-3 px-2.5">
                   Type &amp; Specs
                 </th>
-                <th scope="col" className="py-3 px-3">
+                <th scope="col" className="py-3 px-2.5">
                   Owner &amp; Mailing (Est.)
                 </th>
-                <th scope="col" className="py-3 px-3.5 text-right">
+                <th scope="col" className="py-3 px-2.5 text-right">
                   Actions
                 </th>
               </tr>
@@ -304,11 +308,11 @@ export function PropertyTable({
                     className="bg-white hover:bg-slate-50/80 transition-colors"
                   >
                     {/* Property & Signals */}
-                    <td className="py-3.5 px-3.5 align-top space-y-1.5">
+                    <td className="py-3 px-2.5 align-top space-y-1.5">
                       <div>
                         <Link
                           href={`/properties/${prop.id}`}
-                          className={`text-sm font-semibold tracking-tight transition rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1 ${
+                          className={`text-sm font-semibold tracking-tight leading-snug transition rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1 ${
                             hasAddress
                               ? 'text-brand-navy hover:text-blue-700 hover:underline'
                               : 'text-slate-600 italic hover:text-brand-navy hover:underline'
@@ -322,7 +326,7 @@ export function PropertyTable({
                         <span className="font-mono bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded border border-slate-200 font-medium whitespace-nowrap">
                           PIN {prop.parcelId}
                         </span>
-                        <span className="text-slate-500 whitespace-nowrap">
+                        <span className="text-slate-500">
                           {prop.city}, {prop.state}
                           {cleanZip ? ` ${cleanZip}` : ''}
                         </span>
@@ -360,19 +364,19 @@ export function PropertyTable({
                     </td>
 
                     {/* Assessed Value (Statutory Roll — Not Market Value) */}
-                    <td className="py-3.5 px-3 align-top">
+                    <td className="py-3 px-2.5 align-top">
                       {renderAssessmentSummaryCell(snap)}
                     </td>
 
                     {/* Last Recorded Transfer (Unverified) */}
-                    <td className="py-3.5 px-3 align-top">
+                    <td className="py-3 px-2.5 align-top">
                       {renderTransferSummaryCell(snap)}
                     </td>
 
                     {/* Type & Physical Specs */}
-                    <td className="py-3.5 px-3 align-top space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200 text-[11px] font-medium whitespace-nowrap">
+                    <td className="py-3 px-2.5 align-top space-y-1">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200 text-[11px] font-medium whitespace-nowrap">
                           {formatDisplayPropertyType(prop.propertyType)}
                         </span>
                         {prop.countyClass && (
@@ -397,25 +401,24 @@ export function PropertyTable({
                         )}
                       </div>
 
-                      <div className="text-[11px] text-slate-600 tabular-nums space-y-0.5">
+                      <div className="text-[11px] text-slate-600 tabular-nums leading-snug space-y-0.5">
                         <div>
                           {prop.yearBuilt ? (
                             <span>Built {prop.yearBuilt}</span>
                           ) : (
                             <span className="text-slate-500">Year unlisted</span>
                           )}
-                          {prop.lotSizeSqFt ? (
-                            <span className="whitespace-nowrap">
-                              {' '}
-                              · Lot {prop.lotSizeSqFt.toLocaleString()}&nbsp;sq&nbsp;ft
-                            </span>
-                          ) : null}
                         </div>
+                        {prop.lotSizeSqFt ? (
+                          <div className="text-slate-500">
+                            Lot {prop.lotSizeSqFt.toLocaleString()} sq ft
+                          </div>
+                        ) : null}
                       </div>
                     </td>
 
                     {/* Owner, Entity & Mailing / Absentee Status */}
-                    <td className="py-3.5 px-3 align-top space-y-1.5">
+                    <td className="py-3 px-2.5 align-top space-y-1.5">
                       <div className="text-xs font-medium text-slate-900 leading-snug">
                         {owner?.ownerName || 'Public Record Unspecified'}
                       </div>
@@ -429,22 +432,22 @@ export function PropertyTable({
                         />
                       </div>
                       {owner?.hasSeparateMailingAddress && (
-                        <div className="text-[11px] text-slate-500">
+                        <div className="text-[11px] text-slate-500 leading-tight">
                           Separate mailing on file
                         </div>
                       )}
                     </td>
 
                     {/* Actions & Official County Links */}
-                    <td className="py-3.5 px-3.5 align-top text-right whitespace-nowrap">
+                    <td className="py-3 px-2.5 align-top text-right whitespace-nowrap">
                       <div className="inline-flex flex-col items-end gap-1.5">
                         <Link
                           href={`/properties/${prop.id}`}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-brand-navy border border-slate-300 text-xs font-semibold transition shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-brand-navy border border-slate-300 text-xs font-semibold transition shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1"
                         >
                           <span>View Profile</span>
                         </Link>
-                        <div className="flex items-center gap-2 text-[11px]">
+                        <div className="flex items-center gap-1.5 text-[11px]">
                           {prop.assessorUrl && (
                             <a
                               href={prop.assessorUrl}
