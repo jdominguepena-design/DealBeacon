@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { Prisma } from '@prisma/client';
 import { NEBRASKAMAP_PARCEL_CONFIG } from '../config';
 import { buildDouglasCountyWhereClause } from '../client';
 import {
@@ -20,6 +21,7 @@ import type {
   PropertyAssessmentTransferDTO,
 } from '../types';
 import { AssessmentTransferCard } from '@/components/detail/AssessmentTransferCard';
+import { loadLatestAssessmentSnapshotSafe } from '@/lib/repositories/property-repository';
 
 const CAMA_2026_01_01 = Date.UTC(2026, 0, 1, 0, 0, 1);
 const CAMA_2027_01_01 = Date.UTC(2027, 0, 1, 0, 0, 1);
@@ -564,7 +566,94 @@ async function runTests() {
     console.log('  ✔ PASS [11]: Bulk INSERT_FIRST createMany fast path, 1:1 provenance linking, excludeParcelIds, and conflict abort verified');
   }
 
-  console.log('\nSTAGE 19C.2 / 19C.4 NEBRASKAMAP ENRICHMENT TESTS: ALL 11/11 CHECKS PASSED');
+  // 12. loadLatestAssessmentSnapshotSafe strictly maps Prisma P2021 to MIGRATION_PENDING and propagates unrelated DB errors
+  {
+    const makeP2021Error = () =>
+      new Prisma.PrismaClientKnownRequestError(
+        'The table `public.parcel_assessment_snapshots` does not exist in the current database.',
+        { code: 'P2021', clientVersion: '6.4.1', meta: { table: 'public.parcel_assessment_snapshots' } }
+      );
+
+    // 12a. Genuine Prisma P2021 on findFirst -> MIGRATION_PENDING
+    const mockMissingTableOnFindFirst: any = {
+      parcelAssessmentSnapshot: {
+        findFirst: async () => {
+          throw makeP2021Error();
+        },
+        count: async () => 0,
+      },
+    };
+    const resFindFirst = await loadLatestAssessmentSnapshotSafe(mockMissingTableOnFindFirst, 'prop-1');
+    assert.deepEqual(resFindFirst, {
+      assessmentTransfer: null,
+      assessmentSnapshotStatus: 'MIGRATION_PENDING',
+    });
+
+    // 12b. Genuine Prisma P2021 on count -> MIGRATION_PENDING
+    const mockMissingTableOnCount: any = {
+      parcelAssessmentSnapshot: {
+        findFirst: async () => null,
+        count: async () => {
+          throw makeP2021Error();
+        },
+      },
+    };
+    const resCount = await loadLatestAssessmentSnapshotSafe(mockMissingTableOnCount, 'prop-1');
+    assert.deepEqual(resCount, {
+      assessmentTransfer: null,
+      assessmentSnapshotStatus: 'MIGRATION_PENDING',
+    });
+
+    // 12c. Table exists with no matching snapshot -> UNMATCHED_IN_SNAPSHOT
+    const mockEmptyTable: any = {
+      parcelAssessmentSnapshot: {
+        findFirst: async () => null,
+        count: async () => 0,
+      },
+    };
+    const resEmpty = await loadLatestAssessmentSnapshotSafe(mockEmptyTable, 'prop-1');
+    assert.deepEqual(resEmpty, {
+      assessmentTransfer: null,
+      assessmentSnapshotStatus: 'UNMATCHED_IN_SNAPSHOT',
+    });
+
+    // 12d. Unrelated Prisma errors mentioning `parcel_assessment_snapshots` MUST propagate (never masked)
+    const unrelatedErrors: Error[] = [
+      new Prisma.PrismaClientKnownRequestError(
+        'Timed out fetching a new connection from the connection pool while querying parcel_assessment_snapshots.',
+        { code: 'P2024', clientVersion: '6.4.1' }
+      ),
+      new Prisma.PrismaClientKnownRequestError(
+        'The column `parcel_assessment_snapshots.schoolDistrictName` does not exist in the current database.',
+        { code: 'P2022', clientVersion: '6.4.1' }
+      ),
+      new Prisma.PrismaClientKnownRequestError(
+        'Can\'t reach database server while reading parcel_assessment_snapshots.',
+        { code: 'P1001', clientVersion: '6.4.1' }
+      ),
+      new Error('permission denied for table parcel_assessment_snapshots'),
+    ];
+
+    for (const dbErr of unrelatedErrors) {
+      const mockFailingDb: any = {
+        parcelAssessmentSnapshot: {
+          findFirst: async () => {
+            throw dbErr;
+          },
+          count: async () => 0,
+        },
+      };
+      await assert.rejects(
+        () => loadLatestAssessmentSnapshotSafe(mockFailingDb, 'prop-1'),
+        (thrown: unknown) => thrown === dbErr,
+        `Unrelated DB error "${dbErr.message}" must propagate without being misclassified as MIGRATION_PENDING`
+      );
+    }
+
+    console.log('  ✔ PASS [12]: loadLatestAssessmentSnapshotSafe restricts MIGRATION_PENDING strictly to Prisma P2021 and propagates unrelated DB errors');
+  }
+
+  console.log('\nSTAGE 19C.2 / 19C.4 / 19C.6 NEBRASKAMAP ENRICHMENT TESTS: ALL 12/12 CHECKS PASSED');
 }
 
 runTests().catch((err) => {

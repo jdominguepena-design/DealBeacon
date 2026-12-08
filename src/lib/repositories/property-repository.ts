@@ -1037,8 +1037,9 @@ function toNumberOrNull(val: unknown): number | null {
  * Safely loads the latest NebraskaMAP ParcelAssessmentSnapshot for a property.
  * If the Stage 19c migration has not yet been applied on the database (Prisma P2021),
  * fails closed with `MIGRATION_PENDING` instead of breaking existing property profiles.
+ * All other database errors propagate normally so operational or permission failures are never masked.
  */
-async function loadLatestAssessmentSnapshotSafe(
+export async function loadLatestAssessmentSnapshotSafe(
   db: PrismaClient,
   propertyId: string
 ): Promise<{
@@ -1132,11 +1133,12 @@ async function loadLatestAssessmentSnapshotSafe(
       assessmentTransfer: dto,
       assessmentSnapshotStatus: 'AVAILABLE',
     };
-  } catch (err: any) {
-    const isMissingTable =
-      err?.code === 'P2021' ||
-      String(err?.message || '').includes('parcel_assessment_snapshots');
-    if (isMissingTable) {
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? (err as { code?: unknown }).code
+        : undefined;
+    if (code === 'P2021') {
       return {
         assessmentTransfer: null,
         assessmentSnapshotStatus: 'MIGRATION_PENDING',
