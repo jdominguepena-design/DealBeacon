@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { HotlineReportsCard } from '@/components/detail/HotlineReportsCard';
 import { TaxLiensCard } from '@/components/detail/TaxLiensCard';
+import { AssessmentTransferCard } from '@/components/detail/AssessmentTransferCard';
 import { CodeViolationsCard } from '@/components/detail/CodeViolationsCard';
 import { CopyPinButton } from '@/components/detail/CopyPinButton';
 import { PropertyTimelineRail } from '@/components/detail/PropertyTimelineRail';
@@ -436,6 +437,13 @@ export default async function PropertyDetailPage({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Primary Public Records Column (8 cols) */}
         <div className="lg:col-span-8 space-y-6 min-w-0">
+          <AssessmentTransferCard
+            assessmentTransfer={property.assessmentTransfer}
+            availability={property.assessmentSnapshotStatus}
+            countyClass={property.countyClass}
+            assessorUrl={property.assessorUrl}
+            treasurerUrl={property.treasurerUrl}
+          />
           <CodeViolationsCard
             violations={property.codeViolations}
             publisherContext={property.codeEnforcementPublisherContext}

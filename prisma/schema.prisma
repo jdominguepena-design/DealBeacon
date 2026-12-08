@@ -141,6 +141,7 @@ model Property {
   scoreHistory        ScoreHistory[]
   hotlineReports      HotlineReport[]
   taxLienRecords      TaxLienRecord[]
+  parcelAssessmentSnapshots ParcelAssessmentSnapshot[]
 
   @@index([opportunityScore])
   @@index([neighborhood])
@@ -336,6 +337,7 @@ model SourceRecord {
   hotlineReports  HotlineReport[]
   taxLienRecords  TaxLienRecord[]
   codeViolations  CodeViolation[]
+  parcelAssessmentSnapshots ParcelAssessmentSnapshot[]
 
   @@unique([sourceName, sourceRecordId])
   @@index([propertyId])
@@ -353,6 +355,7 @@ model IngestionRun {
   statsJson       Json?
   errorsJson      Json?
   sourceRecords   SourceRecord[]
+  parcelAssessmentSnapshots ParcelAssessmentSnapshot[]
 
   @@map("ingestion_runs")
 }
@@ -474,5 +477,87 @@ model TaxLienRecord {
   @@index([matchStatus])
   @@index([observationStatus])
   @@map("tax_lien_records")
+}
+
+model ParcelAssessmentSnapshot {
+  id                            String        @id @default(cuid())
+  propertyId                    String
+  property                      Property      @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  // Authoritative Source & Deterministic Versioning Identity
+  sourceName                    String        @default("NEBRASKAMAP_STATEWIDE_PARCELS")
+  sourceObjectId                Int
+  sourceParcelId                String        // Exact 10-digit Douglas County PIN preserving leading zeros
+  countyId                      String        @default("055")
+  assessmentEffectiveDate       DateTime      // Source CAMAUpdate effective date (e.g. 2026-01-01T00:00:00Z)
+  shapeUpdateDate               DateTime?     // Source ShapeUpdate date
+  assessmentYear                Int           // Statutory assessment year derived from assessmentEffectiveDate
+  sourcePublishedAt             DateTime?     // Optional upstream publication timestamp (distinct from effective & retrieval dates)
+  extractedAt                   DateTime      @default(now()) // DealBeacon retrieval timestamp
+
+  // Append-Only Snapshot Versioning & Idempotency (prevents silent destruction on source corrections)
+  sourceVersionKey              String        // Deterministic version identity: sourceName:countyId:effectiveDate:hash16
+  idempotencyKey                String        @unique // Deterministic SHA-256 key across (sourceName, propertyId, sourceParcelId, effectiveDate, contentSha256)
+  snapshotRevision              Int           @default(1)
+  isLatest                      Boolean       @default(true)
+  supersededAt                  DateTime?
+  supersededBySnapshotId        String?
+  supersededBy                  ParcelAssessmentSnapshot?  @relation("SnapshotSupersession", fields: [supersededBySnapshotId], references: [id], onDelete: SetNull)
+  supersedes                    ParcelAssessmentSnapshot[] @relation("SnapshotSupersession")
+
+  // Assessed Valuations (Nullable Decimal(14,2) — strictly assessed values, never market value estimates)
+  totalAssessedValue            Decimal?      @db.Decimal(14, 2)
+  landAssessedValue             Decimal?      @db.Decimal(14, 2)
+  improvementsAssessedValue     Decimal?      @db.Decimal(14, 2)
+  otherImprovementsValue        Decimal?      @db.Decimal(14, 2)
+  agLandValue                   Decimal?      @db.Decimal(14, 2)
+  replacementCostNew            Decimal?      @db.Decimal(14, 2) // CAMA RCN; null when 0 or unavailable
+  valuationState                String        // ASSESSED_POSITIVE | ZERO_ASSESSED_OR_EXEMPT | UNAVAILABLE
+  valuationSumMatches           Boolean?      // true when Total_Assessed_Value == Land_Value + Improvements_Value
+  valuationSumDelta             Decimal?      @db.Decimal(14, 2)
+
+  // Recorded Transfer & Instrument Reference (Never labeled verified deed or arm's-length market sale)
+  recordedTransferDate          DateTime?     // Null when missing or quarantined for date anomaly
+  rawRecordedTransferDate       String?       // Verbatim date string preserved when quarantined
+  transferDateStatus            String        // VALID | QUARANTINED_FUTURE_OR_POST_SNAPSHOT | QUARANTINED_PRE_1900 | MISSING
+  recordedConsideration         Decimal?      @db.Decimal(14, 2) // Single-parcel consideration only; NULL when $0, missing, or shared multi-parcel instrument
+  sharedInstrumentConsideration Decimal?      @db.Decimal(14, 2) // Combined instrument consideration when shared across multiple parcels (never attributed to one parcel)
+  considerationStatus           String        // POSITIVE_SINGLE_PARCEL | NOMINAL_UNDER_100 | MULTI_PARCEL_COMBINED_UNALLOCATED | ZERO_OR_NON_MONETARY | UNAVAILABLE
+  instrumentReference           String?       // Verbatim Source_Document reference (not a verified deed type)
+  instrumentReferenceFormat     String?       // TEN_DIGIT_YYYY_INSTRUMENT | LEGACY_NUMERIC_REF | OTHER
+  isMultiParcelInstrument       Boolean       @default(false)
+  sharedInstrumentParcelCount   Int?
+  saleUseabilityCode            String?       // Preserved if ever populated; blank in Douglas County
+  armsLengthVerified            Boolean       @default(false)
+
+  // School District & Raw CAMA Context
+  schoolDistrictCode            String?
+  schoolDistrictName            String?
+  taxDistrictCode               String?
+  zoningCode                    String?
+  classificationCode            String?
+  neighborhoodCode              String?
+
+  // Provenance, Data Quality & Audit Links
+  dataQualityFlagsJson          Json?
+  quarantineReason              String?
+  contentSha256                 String
+  latestSourceRecordId          String?
+  latestSourceRecord            SourceRecord? @relation(fields: [latestSourceRecordId], references: [id], onDelete: SetNull)
+  ingestionRunId                String?
+  ingestionRun                  IngestionRun? @relation(fields: [ingestionRunId], references: [id], onDelete: SetNull)
+  createdAt                     DateTime      @default(now())
+  updatedAt                     DateTime      @updatedAt
+
+  @@unique([propertyId, sourceName, assessmentEffectiveDate, snapshotRevision], map: "parcel_assessment_snapshots_prop_src_date_rev_key")
+  @@index([propertyId, isLatest])
+  @@index([propertyId, assessmentEffectiveDate])
+  @@index([sourceName, sourceVersionKey])
+  @@index([sourceParcelId])
+  @@index([schoolDistrictCode])
+  @@index([totalAssessedValue])
+  @@index([recordedTransferDate])
+  @@index([instrumentReference])
+  @@map("parcel_assessment_snapshots")
 }
 
