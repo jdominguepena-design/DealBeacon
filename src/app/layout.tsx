@@ -2,7 +2,10 @@ import type { Metadata } from 'next';
 import { Inter, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
 import { Navbar } from '@/components/layout/Navbar';
-import { getCurrentUser } from '@/lib/auth';
+import {
+  getOptionalSessionUser,
+  isLocalDevAdminPreviewActive,
+} from '@/lib/auth';
 import {
   shouldShowAdminNavigation,
   shouldShowDevRoleSwitcher,
@@ -31,10 +34,15 @@ export default async function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const currentUser = await getCurrentUser();
+  const [sessionUser, devAdminPreview] = await Promise.all([
+    getOptionalSessionUser(),
+    isLocalDevAdminPreviewActive(),
+  ]);
+  const effectiveDevRole =
+    devAdminPreview || sessionUser?.role === 'ADMIN' ? 'ADMIN' : 'INVESTOR';
   const showRoleSwitcher = shouldShowDevRoleSwitcher(process.env.NODE_ENV);
   const showAdminNav = shouldShowAdminNavigation(
-    currentUser.role,
+    effectiveDevRole,
     process.env.NODE_ENV
   );
 
@@ -52,8 +60,16 @@ export default async function RootLayout({
         </a>
 
         <Navbar
-          currentRole={currentUser.role}
-          userName={currentUser.name || 'Visitor'}
+          currentRole={effectiveDevRole}
+          authenticatedUser={
+            sessionUser
+              ? {
+                  email: sessionUser.email,
+                  name: sessionUser.name,
+                  emailVerified: sessionUser.emailVerified,
+                }
+              : null
+          }
           showRoleSwitcher={showRoleSwitcher}
           showAdminNav={showAdminNav}
         />

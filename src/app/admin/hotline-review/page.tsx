@@ -1,7 +1,10 @@
 import React from 'react';
 import Link from 'next/link';
 import { Lock, ArrowLeft } from 'lucide-react';
-import { getCurrentUser } from '@/lib/auth';
+import {
+  getOptionalSessionUser,
+  isLocalDevAdminPreviewActive,
+} from '@/lib/auth';
 import { getHotlineReviewDataset } from '@/lib/matching/hotline-review-service';
 import { HotlineReviewWorkspaceView } from '@/components/admin/HotlineReviewWorkspaceView';
 import { SectionCard } from '@/components/ui/SectionCard';
@@ -11,9 +14,14 @@ export const dynamic = 'force-dynamic';
 export default async function HotlineReviewPage() {
   // Guardrail: Fail closed outside local development
   const isLocalDev = process.env.NODE_ENV === 'development';
-  const user = await getCurrentUser();
+  const [sessionUser, devAdminPreview] = await Promise.all([
+    getOptionalSessionUser(),
+    isLocalDevAdminPreviewActive(),
+  ]);
+  const isAuthorizedAdmin =
+    isLocalDev && (devAdminPreview || sessionUser?.role === 'ADMIN');
 
-  if (!isLocalDev || user.role !== 'ADMIN') {
+  if (!isAuthorizedAdmin) {
     return (
       <div className="py-6 sm:py-10">
         <SectionCard className="max-w-xl mx-auto">

@@ -2,7 +2,10 @@ import React from 'react';
 import Link from 'next/link';
 import { Lock, ArrowLeft } from 'lucide-react';
 import { getAdminData } from '@/lib/db';
-import { getCurrentUser } from '@/lib/auth';
+import {
+  getOptionalSessionUser,
+  isLocalDevAdminPreviewActive,
+} from '@/lib/auth';
 import { AdminConsoleView } from '@/components/admin/AdminConsoleView';
 import { SectionCard } from '@/components/ui/SectionCard';
 
@@ -10,9 +13,14 @@ export const dynamic = 'force-dynamic';
 
 export default async function AdminPage() {
   const isLocalDev = process.env.NODE_ENV === 'development';
-  const user = await getCurrentUser();
+  const [sessionUser, devAdminPreview] = await Promise.all([
+    getOptionalSessionUser(),
+    isLocalDevAdminPreviewActive(),
+  ]);
+  const effectiveRole =
+    devAdminPreview || sessionUser?.role === 'ADMIN' ? 'ADMIN' : sessionUser ? sessionUser.role : 'PUBLIC_GUEST';
 
-  if (!isLocalDev || user.role !== 'ADMIN') {
+  if (!isLocalDev || effectiveRole !== 'ADMIN') {
     return (
       <div className="py-6 sm:py-10">
         <SectionCard className="max-w-xl mx-auto">
@@ -28,7 +36,7 @@ export default async function AdminPage() {
             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
               Your active session role is currently{' '}
               <span className="font-mono font-semibold text-brand-navy bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200">
-                {user.role}
+                {effectiveRole}
               </span>
               . Ingestion run inspection and administrative provenance tools require administrator authorization.
             </p>
