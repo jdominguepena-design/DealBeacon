@@ -79,13 +79,77 @@ model User {
   id              String          @id @default(cuid())
   email           String          @unique
   name            String?
+  emailVerified   Boolean         @default(false)
+  image           String?
   role            UserRole        @default(INVESTOR)
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
+  sessions        AuthSession[]
+  accounts        AuthAccount[]
   savedProperties SavedProperty[]
   notes           PropertyNote[]
 
   @@map("users")
+}
+
+model AuthSession {
+  id        String   @id @default(cuid())
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("auth_sessions")
+}
+
+model AuthAccount {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@unique([providerId, accountId])
+  @@index([userId])
+  @@map("auth_accounts")
+}
+
+model AuthVerification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@index([expiresAt])
+  @@map("auth_verifications")
+}
+
+model AuthRateLimit {
+  id          String @id @default(cuid())
+  key         String @unique
+  count       Int
+  lastRequest BigInt
+
+  @@index([lastRequest])
+  @@map("auth_rate_limits")
 }
 
 model Property {
@@ -384,6 +448,8 @@ model SavedProperty {
   updatedAt       DateTime      @updatedAt
 
   @@unique([userId, propertyId])
+  @@index([userId, updatedAt])
+  @@index([userId, status])
   @@map("saved_properties")
 }
 
@@ -398,6 +464,7 @@ model PropertyNote {
   updatedAt       DateTime  @updatedAt
 
   @@index([propertyId])
+  @@index([userId, propertyId, createdAt])
   @@map("property_notes")
 }
 

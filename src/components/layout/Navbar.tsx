@@ -9,24 +9,47 @@ import {
   Bookmark,
   ShieldAlert,
   LayoutGrid,
+  LogIn,
+  LogOut,
+  UserCheck,
 } from 'lucide-react';
 import { UserRole } from '@/types';
+import { authClient } from '@/lib/auth-client';
 
 interface NavbarProps {
   currentRole: UserRole;
-  userName: string;
+  authenticatedUser?: {
+    email: string;
+    name: string | null;
+    emailVerified: boolean;
+  } | null;
   showRoleSwitcher?: boolean;
   showAdminNav?: boolean;
 }
 
 export function Navbar({
   currentRole,
+  authenticatedUser = null,
   showRoleSwitcher = false,
   showAdminNav = false,
 }: NavbarProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [switching, setSwitching] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+
+  const handleSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await authClient.signOut();
+      router.refresh();
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setSigningOut(false);
+    }
+  };
 
   const handleRoleSwitch = async (role: UserRole) => {
     if (!showRoleSwitcher || role === currentRole || switching) return;
@@ -68,10 +91,10 @@ export function Navbar({
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between gap-3 h-14 sm:h-16">
           {/* Brand & Market Scope */}
-          <div className="flex items-center gap-6 lg:gap-8 min-w-0">
+          <div className="flex items-center gap-4 lg:gap-6 min-w-0">
             <Link
               href="/"
-              className="flex items-center gap-2.5 group shrink-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+              className="flex items-center gap-2 group shrink-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
             >
               <div className="w-8 h-8 rounded-lg bg-brand-navy flex items-center justify-center shadow-xs group-hover:bg-brand-navy-hover transition-colors shrink-0">
                 <Compass className="w-4 h-4 text-white stroke-[2.25]" aria-hidden="true" />
@@ -80,7 +103,7 @@ export function Navbar({
                 <span className="font-bold text-base sm:text-lg tracking-tight text-brand-navy">
                   DealBeacon
                 </span>
-                <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap">
+                <span className="hidden sm:inline-flex text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap">
                   Omaha, NE
                 </span>
               </div>
@@ -120,11 +143,44 @@ export function Navbar({
             </nav>
           </div>
 
-          {/* Right-Side Civic Scope Pill & Local Dev-Only Role Switcher */}
-          <div className="flex items-center gap-2.5 shrink-0">
-            <span className="hidden lg:inline-flex items-center px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-xs font-medium whitespace-nowrap">
-              Free Public Records · Douglas County
-            </span>
+          {/* Right-Side Civic Scope Pill, Account Controls & Local Dev-Only Admin Preview */}
+          <div className="flex items-center gap-2 shrink-0">
+            {!showRoleSwitcher && (
+              <span className="hidden xl:inline-flex items-center px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-xs font-medium whitespace-nowrap">
+                Free Public Records · Douglas County
+              </span>
+            )}
+
+            {authenticatedUser ? (
+              <div className="flex items-center gap-1.5">
+                <span
+                  title={authenticatedUser.email}
+                  className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 border border-slate-200 text-xs font-medium max-w-[145px] truncate"
+                >
+                  <UserCheck className="w-3.5 h-3.5 text-brand-navy shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {authenticatedUser.name || authenticatedUser.email}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  disabled={signingOut}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-semibold transition whitespace-nowrap disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                >
+                  <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{signingOut ? 'Signing out…' : 'Sign out'}</span>
+                </button>
+              </div>
+            ) : (
+              <Link
+                href="/login"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-brand-navy border border-slate-300 text-xs font-semibold transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              >
+                <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Sign in</span>
+              </Link>
+            )}
 
             {showRoleSwitcher && (
               <div

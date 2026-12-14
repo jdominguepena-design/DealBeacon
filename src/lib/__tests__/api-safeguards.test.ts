@@ -4,7 +4,7 @@ import { POST as notesPost } from '@/app/api/properties/[id]/notes/route';
 import { POST as recalcPost } from '@/app/api/admin/recalculate/route';
 import { POST as switchRolePost } from '@/app/api/auth/switch-role/route';
 import { NextRequest } from 'next/server';
-import { requireAdmin, getCurrentUser, DEMO_USERS } from '@/lib/auth';
+import { requireAdmin } from '@/lib/auth';
 
 async function runApiSafeguardsTests() {
   console.log('=== DEALBEACON STAGE 11F API SAFEGUARDS VERIFICATION ===\n');
