@@ -797,6 +797,68 @@ async function runTests() {
         ),
       (err: unknown) => err instanceof ForbiddenError && err.status === 403
     );
+    // Hardened CSRF checks: same-site, missing origin evidence, Referer fallback, sec-fetch-site fallback
+    assert.throws(
+      () =>
+        assertSameOriginRequest(
+          new Request('http://localhost:3000/api/test', {
+            method: 'POST',
+            headers: {
+              host: 'localhost:3000',
+              'sec-fetch-site': 'same-site',
+              origin: 'http://localhost:3000',
+            },
+          })
+        ),
+      (err: unknown) => err instanceof ForbiddenError && err.status === 403
+    );
+    assert.throws(
+      () =>
+        assertSameOriginRequest(
+          new Request('http://localhost:3000/api/test', {
+            method: 'POST',
+            headers: {
+              host: 'localhost:3000',
+            },
+          })
+        ),
+      (err: unknown) => err instanceof ForbiddenError && err.status === 403
+    );
+    assert.throws(
+      () =>
+        assertSameOriginRequest(
+          new Request('http://localhost:3000/api/test', {
+            method: 'POST',
+            headers: {
+              host: 'localhost:3000',
+              referer: 'https://evil-attacker.example/form',
+            },
+          })
+        ),
+      (err: unknown) => err instanceof ForbiddenError && err.status === 403
+    );
+    assert.doesNotThrow(() =>
+      assertSameOriginRequest(
+        new Request('http://localhost:3000/api/test', {
+          method: 'POST',
+          headers: {
+            host: 'localhost:3000',
+            referer: 'http://localhost:3000/properties/abc',
+          },
+        })
+      )
+    );
+    assert.doesNotThrow(() =>
+      assertSameOriginRequest(
+        new Request('http://localhost:3000/api/test', {
+          method: 'POST',
+          headers: {
+            host: 'localhost:3000',
+            'sec-fetch-site': 'same-origin',
+          },
+        })
+      )
+    );
 
     // Better Auth built-in Origin/CSRF check on POST with untrusted Origin + cookie
     const csrfRes = await auth.handler(

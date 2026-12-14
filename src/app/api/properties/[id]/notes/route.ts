@@ -1,15 +1,23 @@
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+import {
+  handleCreatePropertyNote,
+  handleListPropertyNotes,
+} from '@/lib/research/route-handlers';
+
+export const dynamic = 'force-dynamic';
+
+export async function GET(
+  _req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  return handleListPropertyNotes(id);
+}
 
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  return NextResponse.json(
-    {
-      error: 'Adding property notes is disabled in public records exploration mode. This feature is not yet available.',
-      code: 'FEATURE_DISABLED',
-    },
-    { status: 501 }
-  );
+  const { id } = await params;
+  return handleCreatePropertyNote(req, id);
 }
-

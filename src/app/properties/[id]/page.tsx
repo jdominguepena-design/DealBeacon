@@ -15,6 +15,14 @@ import { AssessmentTransferCard } from '@/components/detail/AssessmentTransferCa
 import { CodeViolationsCard } from '@/components/detail/CodeViolationsCard';
 import { CopyPinButton } from '@/components/detail/CopyPinButton';
 import { PropertyTimelineRail } from '@/components/detail/PropertyTimelineRail';
+import { InvestorResearchPanel } from '@/components/research/InvestorResearchPanel';
+import { getOptionalSessionUser } from '@/lib/auth';
+import {
+  getSavedPropertyForUser,
+  listPropertyNotesForUser,
+  type PrivatePropertyNoteRecord,
+  type PrivateSavedPropertyRecord,
+} from '@/lib/repositories/investor-research-repository';
 import { SectionCard, SectionCardHeader } from '@/components/ui/SectionCard';
 import {
   AbsenteeStatusBadge,
@@ -50,6 +58,21 @@ export default async function PropertyDetailPage({
   // Strict fail-closed: return Next.js notFound (404) if property does not exist or is not INSIDE_OMAHA
   if (!property) {
     notFound();
+  }
+
+  // Load private investor workspace strictly for verified authenticated sessions (0 DB queries for guests)
+  const sessionUser = await getOptionalSessionUser();
+  let initialSaved: PrivateSavedPropertyRecord | null = null;
+  let initialNotes: PrivatePropertyNoteRecord[] = [];
+  if (sessionUser) {
+    try {
+      [initialSaved, initialNotes] = await Promise.all([
+        getSavedPropertyForUser(sessionUser.id, property.id),
+        listPropertyNotesForUser(sessionUser.id, property.id),
+      ]);
+    } catch (err) {
+      console.error('Error loading private investor research for property:', err);
+    }
   }
 
   const owner = property.ownerDetail;
@@ -456,11 +479,18 @@ export default async function PropertyDetailPage({
           />
         </div>
 
-        {/* Chronological Timeline & Source Provenance Side Rail (4 cols) */}
+        {/* Private Investor Research & Chronological Source Provenance Side Rail (4 cols) */}
         <aside
-          aria-label="Chronological History and Source Provenance"
-          className="lg:col-span-4 min-w-0"
+          aria-label="Private Investor Research and Chronological History"
+          className="lg:col-span-4 min-w-0 space-y-6"
         >
+          <InvestorResearchPanel
+            propertyId={property.id}
+            isAuthenticated={Boolean(sessionUser)}
+            emailVerified={sessionUser?.emailVerified ?? true}
+            initialSaved={initialSaved}
+            initialNotes={initialNotes}
+          />
           <PropertyTimelineRail
             timeline={timeline}
             provenance={provenance}
