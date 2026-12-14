@@ -127,9 +127,37 @@ export function assertResourceOwnership(
   }
 }
 
+function isTrustedOrSameHostUrl(
+  rawUrl: string,
+  host: string | null,
+  trustedOrigins: Set<string>,
+  headerLabel: 'Origin' | 'Referer'
+): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new ForbiddenError(`Malformed ${headerLabel} header (CSRF protection).`);
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new ForbiddenError(`Invalid ${headerLabel} protocol (CSRF protection).`);
+  }
+
+  const matchesHost = Boolean(host && parsed.host === host);
+  const matchesTrusted = trustedOrigins.has(parsed.origin);
+  return matchesHost || matchesTrusted;
+}
+
 /**
- * Strict CSRF same-origin verification for custom mutating API routes.
- * Validates Origin header against the request's host/trusted origins and blocks cross-site requests.
+ * Strict fail-closed CSRF same-origin verification for custom mutating API routes.
+ *
+ * Rules for mutating requests (POST, PUT, PATCH, DELETE):
+ * 1. If `sec-fetch-site` is present, it MUST be `'same-origin'` (rejects `cross-site`, `same-site`, `none`, etc.).
+ * 2. If `Origin` is present, it MUST match the request `Host` or an explicitly trusted origin.
+ * 3. If `Origin` is absent, fallback requires either a validated same-origin/trusted `Referer`
+ *    OR explicit `sec-fetch-site: same-origin`.
+ * 4. Requests missing all usable origin evidence fail closed with HTTP 403.
  */
 export function assertSameOriginRequest(req: NextRequest | Request): void {
   const method = req.method.toUpperCase();
@@ -137,29 +165,40 @@ export function assertSameOriginRequest(req: NextRequest | Request): void {
     return;
   }
 
-  const secFetchSite = req.headers.get('sec-fetch-site');
-  if (secFetchSite && secFetchSite === 'cross-site') {
-    throw new ForbiddenError('Cross-site mutation request blocked (CSRF protection).');
+  const secFetchSiteRaw = req.headers.get('sec-fetch-site');
+  const secFetchSite = secFetchSiteRaw ? secFetchSiteRaw.trim().toLowerCase() : null;
+  if (secFetchSite && secFetchSite !== 'same-origin') {
+    throw new ForbiddenError(
+      'Cross-site or non-same-origin mutation request blocked (CSRF protection).'
+    );
   }
+
+  const host = req.headers.get('host');
+  const trustedOrigins = new Set(resolveTrustedOrigins());
 
   const origin = req.headers.get('origin');
-  const host = req.headers.get('host');
-  if (origin) {
-    let originHost: string;
-    try {
-      originHost = new URL(origin).host;
-    } catch {
-      throw new ForbiddenError('Malformed Origin header (CSRF protection).');
-    }
-
-    const trustedOrigins = new Set(resolveTrustedOrigins());
-    const matchesHost = Boolean(host && originHost === host);
-    const matchesTrusted = trustedOrigins.has(origin);
-
-    if (!matchesHost && !matchesTrusted) {
+  if (origin !== null) {
+    if (!isTrustedOrSameHostUrl(origin, host, trustedOrigins, 'Origin')) {
       throw new ForbiddenError('Untrusted Origin header (CSRF protection).');
     }
+    return;
   }
+
+  const referer = req.headers.get('referer');
+  if (referer !== null) {
+    if (!isTrustedOrSameHostUrl(referer, host, trustedOrigins, 'Referer')) {
+      throw new ForbiddenError('Untrusted Referer header (CSRF protection).');
+    }
+    return;
+  }
+
+  if (secFetchSite === 'same-origin') {
+    return;
+  }
+
+  throw new ForbiddenError(
+    'Missing origin evidence on mutation request (CSRF protection).'
+  );
 }
 
 /**

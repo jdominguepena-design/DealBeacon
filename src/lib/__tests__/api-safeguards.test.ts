@@ -7,61 +7,90 @@ import { NextRequest } from 'next/server';
 import { requireAdmin } from '@/lib/auth';
 
 async function runApiSafeguardsTests() {
-  console.log('=== DEALBEACON STAGE 11F API SAFEGUARDS VERIFICATION ===\n');
+  console.log('=== DEALBEACON API SAFEGUARDS & AUTHORIZATION VERIFICATION ===\n');
 
-  // Test 1: POST /api/properties/[id]/save returns HTTP 501
+  // Test 1: Unauthenticated POST /api/properties/[id]/save fails closed with HTTP 401
   {
     const req = new NextRequest('http://localhost:3000/api/properties/cmv123/save', {
       method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'http://localhost:3000',
+        host: 'localhost:3000',
+      },
       body: JSON.stringify({ status: 'RESEARCHING' }),
     });
     const res = await savePost(req, { params: Promise.resolve({ id: 'cmv123' }) });
     const data = await res.json();
 
-    assert.equal(res.status, 501, 'Save route must return HTTP 501 Not Implemented');
-    assert.equal(data.code, 'FEATURE_DISABLED');
-    assert.equal(data.success, undefined, 'Must not return success: true');
-    console.log('✔ PASS: POST /api/properties/[id]/save returned HTTP 501 with FEATURE_DISABLED');
+    assert.equal(res.status, 401, 'Unauthenticated save route must return HTTP 401');
+    assert.equal(data.code, 'UNAUTHENTICATED');
+    assert.match(res.headers.get('cache-control') ?? '', /no-store/i);
+    console.log('✔ PASS: Unauthenticated POST /api/properties/[id]/save returned HTTP 401 UNAUTHENTICATED');
   }
 
-  // Test 2: POST /api/properties/[id]/notes returns HTTP 501
+  // Test 2: Cross-origin POST /api/properties/[id]/save blocked with HTTP 403 (CSRF)
+  {
+    const req = new NextRequest('http://localhost:3000/api/properties/cmv123/save', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'https://evil-attacker.example',
+        host: 'localhost:3000',
+      },
+      body: JSON.stringify({ status: 'RESEARCHING' }),
+    });
+    const res = await savePost(req, { params: Promise.resolve({ id: 'cmv123' }) });
+    const data = await res.json();
+
+    assert.equal(res.status, 403, 'Cross-origin save route must return HTTP 403');
+    assert.equal(data.code, 'FORBIDDEN');
+    console.log('✔ PASS: Cross-origin POST /api/properties/[id]/save blocked with HTTP 403 FORBIDDEN');
+  }
+
+  // Test 3: Unauthenticated POST /api/properties/[id]/notes fails closed with HTTP 401
   {
     const req = new NextRequest('http://localhost:3000/api/properties/cmv123/notes', {
       method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'http://localhost:3000',
+        host: 'localhost:3000',
+      },
       body: JSON.stringify({ content: 'Test note' }),
     });
     const res = await notesPost(req, { params: Promise.resolve({ id: 'cmv123' }) });
     const data = await res.json();
 
-    assert.equal(res.status, 501, 'Notes route must return HTTP 501 Not Implemented');
-    assert.equal(data.code, 'FEATURE_DISABLED');
-    assert.equal(data.success, undefined, 'Must not return success: true');
-    console.log('✔ PASS: POST /api/properties/[id]/notes returned HTTP 501 with FEATURE_DISABLED');
+    assert.equal(res.status, 401, 'Unauthenticated notes route must return HTTP 401');
+    assert.equal(data.code, 'UNAUTHENTICATED');
+    assert.match(res.headers.get('cache-control') ?? '', /no-store/i);
+    console.log('✔ PASS: Unauthenticated POST /api/properties/[id]/notes returned HTTP 401 UNAUTHENTICATED');
   }
 
-  // Test 3: POST /api/admin/recalculate returns HTTP 501
+  // Test 4: POST /api/admin/recalculate remains HTTP 501 FEATURE_DISABLED
   {
     const res = await recalcPost();
     const data = await res.json();
 
-    assert.equal(res.status, 501, 'Admin recalculate route must return HTTP 501 Not Implemented');
+    assert.equal(res.status, 501, 'Admin recalculate route must remain HTTP 501 Not Implemented');
     assert.equal(data.code, 'FEATURE_DISABLED');
     assert.equal(data.success, undefined, 'Must not return success: true');
     console.log('✔ PASS: POST /api/admin/recalculate returned HTTP 501 with FEATURE_DISABLED');
   }
 
-  // Test 4: Admin role rejected outside development (NODE_ENV !== 'development')
+  // Test 5: Admin role rejected outside development (NODE_ENV !== 'development')
   {
     const prevEnv = process.env.NODE_ENV;
     try {
-      (process.env as any).NODE_ENV = 'production';
+      (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
 
       let errorThrown = false;
       try {
         await requireAdmin();
-      } catch (err: any) {
+      } catch (err: unknown) {
         errorThrown = true;
-        assert.match(err.message, /disabled outside local development/);
+        assert.match((err as Error).message, /disabled outside local development/);
       }
       assert.ok(errorThrown, 'requireAdmin must reject outside local development');
       console.log('✔ PASS: requireAdmin() strictly rejected when NODE_ENV === "production"');
@@ -75,7 +104,7 @@ async function runApiSafeguardsTests() {
       assert.equal(res.status, 403, 'switch-role must return HTTP 403 in non-development');
       console.log('✔ PASS: POST /api/auth/switch-role blocked with HTTP 403 outside local development');
     } finally {
-      (process.env as any).NODE_ENV = prevEnv;
+      (process.env as Record<string, string | undefined>).NODE_ENV = prevEnv;
     }
   }
 
@@ -84,7 +113,7 @@ async function runApiSafeguardsTests() {
   console.log('======================================================\n');
 }
 
-runApiSafeguardsTests().catch(err => {
+runApiSafeguardsTests().catch((err) => {
   console.error('API safeguards test failed:', err);
   process.exit(1);
 });

@@ -31,6 +31,9 @@ import {
   sanitizeTenureYears,
 } from '@/lib/properties/discovery-constants';
 import { formatShortDate } from '@/lib/code-enforcement/freshness';
+import { getOptionalSessionUser } from '@/lib/auth';
+import { getSavedStatusMapForProperties } from '@/lib/repositories/investor-research-repository';
+import type { LeadStatus, PriorityLevel } from '@/types';
 import { AlertCircle, AlertTriangle, ChevronLeft, ChevronRight } from 'lucide-react';
 
 export const dynamic = 'force-dynamic';
@@ -245,6 +248,21 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
   const activeChips = buildActiveFilterChips(params);
   const hasActiveFilters = activeChips.length > 0;
 
+  // Single bounded batch lookup for authenticated users ONLY (0 DB queries for anonymous guests)
+  const sessionUser = await getOptionalSessionUser();
+  let savedStatusMap: Record<string, { status: LeadStatus; priority: PriorityLevel }> = {};
+  if (sessionUser && properties.length > 0) {
+    try {
+      savedStatusMap = await getSavedStatusMapForProperties(
+        sessionUser.id,
+        properties.map((p) => p.id)
+      );
+    } catch (err) {
+      console.error('Failed to batch-load saved property status map:', err);
+    }
+  }
+  const currentDirectoryUrl = buildDiscoveryUrl(params, { page: meta.page });
+
   const startIdx =
     meta.totalRecords === 0 ? 0 : (meta.page - 1) * meta.pageSize + 1;
   const endIdx = Math.min(meta.totalRecords, meta.page * meta.pageSize);
@@ -351,6 +369,9 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
               properties={properties}
               activeCodeEnforcementFilter={params.codeEnforcementFilter}
               hasActiveFilters={hasActiveFilters}
+              isAuthenticated={Boolean(sessionUser)}
+              savedStatusMap={savedStatusMap}
+              returnPath={currentDirectoryUrl}
             />
           )}
 

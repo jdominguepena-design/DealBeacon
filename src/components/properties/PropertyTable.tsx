@@ -25,11 +25,16 @@ import {
   getSchoolDistrictOption,
   sanitizeAuthoritativeZip,
 } from '@/lib/properties/discovery-constants';
+import { QuickSaveButton } from '@/components/research/QuickSaveButton';
+import type { LeadStatus, PriorityLevel } from '@/types';
 
 interface PropertyTableProps {
   properties: RealPropertySummaryDTO[];
   activeCodeEnforcementFilter?: string;
   hasActiveFilters?: boolean;
+  isAuthenticated?: boolean;
+  savedStatusMap?: Record<string, { status: LeadStatus; priority: PriorityLevel }>;
+  returnPath?: string;
 }
 
 const USD_WHOLE = new Intl.NumberFormat('en-US', {
@@ -183,6 +188,9 @@ export function PropertyTable({
   properties,
   activeCodeEnforcementFilter,
   hasActiveFilters = false,
+  isAuthenticated = false,
+  savedStatusMap = {},
+  returnPath = '/properties',
 }: PropertyTableProps) {
   if (properties.length === 0) {
     if (activeCodeEnforcementFilter === 'ABSENT_FROM_ACTIVE_FEED') {
@@ -447,6 +455,14 @@ export function PropertyTable({
                         >
                           <span>View Profile</span>
                         </Link>
+                        <QuickSaveButton
+                          propertyId={prop.id}
+                          isAuthenticated={isAuthenticated}
+                          initialSaved={Boolean(savedStatusMap[prop.id])}
+                          initialStatus={savedStatusMap[prop.id]?.status}
+                          returnPath={returnPath}
+                          size="compact"
+                        />
                         <div className="flex items-center gap-1.5 text-[11px]">
                           {prop.assessorUrl && (
                             <a
@@ -619,13 +635,23 @@ export function PropertyTable({
 
               {/* Card Action Row */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80">
-                <Link
-                  href={`/properties/${prop.id}`}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-brand-navy hover:bg-brand-navy-hover text-white text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-                >
-                  <span>View Profile</span>
-                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                </Link>
+                <div className="flex items-center gap-2">
+                  <Link
+                    href={`/properties/${prop.id}`}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-brand-navy hover:bg-brand-navy-hover text-white text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+                  >
+                    <span>View Profile</span>
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </Link>
+                  <QuickSaveButton
+                    propertyId={prop.id}
+                    isAuthenticated={isAuthenticated}
+                    initialSaved={Boolean(savedStatusMap[prop.id])}
+                    initialStatus={savedStatusMap[prop.id]?.status}
+                    returnPath={returnPath}
+                    size="mobile"
+                  />
+                </div>
 
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   {prop.assessorUrl && (
