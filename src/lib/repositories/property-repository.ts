@@ -1553,6 +1553,157 @@ export async function listEligibleProperties(
   }
 }
 
+export const MAX_PUBLIC_EXPORT_LIMIT = 1_000;
+
+export interface EligiblePropertiesExportResult {
+  properties: RealPropertySummaryDTO[];
+  totalMatches: number;
+  exportedCount: number;
+  limit: number;
+  truncated: boolean;
+  assessmentMigrationPending?: boolean;
+}
+
+/**
+ * Bounded export query reusing the exact same Omaha-only eligibility, Stage 20a filter
+ * composition, snapshot-backed sorting, and zero-N+1 hydration semantics as `listEligibleProperties`.
+ *
+ * Always starts at offset 0 (no arbitrary page/offset sweeping) and caps output at `limit <= 1,000`.
+ */
+export async function listEligiblePropertiesForExport(
+  filters?: EligiblePropertyFilterParams,
+  options?: { limit?: number },
+  db: PrismaClient = defaultPrisma
+): Promise<EligiblePropertiesExportResult> {
+  const rawLimit = options?.limit ?? MAX_PUBLIC_EXPORT_LIMIT;
+  if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > MAX_PUBLIC_EXPORT_LIMIT) {
+    throw new Error(
+      `Export limit must be an integer between 1 and ${MAX_PUBLIC_EXPORT_LIMIT}.`
+    );
+  }
+  const limit = rawLimit;
+  const sortBy = sanitizeSortOption(filters?.sortBy);
+  const summarySelect = buildPropertySummarySelect();
+
+  // Path A: Snapshot-backed cross-relation sorting via parameterized two-step ID query + hydration
+  if (isSnapshotBackedSort(sortBy) && typeof db.$queryRaw === 'function') {
+    const { countSql, idsSql } = buildSnapshotSortSqlQueries(filters, sortBy, {
+      skip: 0,
+      pageSize: limit,
+    });
+
+    try {
+      const [countRows, idRows, publisherContext] = await Promise.all([
+        db.$queryRaw<Array<{ total: bigint | number }>>(countSql),
+        db.$queryRaw<Array<{ id: string }>>(idsSql),
+        getActiveCodeFeedPublisherContext(db),
+      ]);
+
+      const totalMatches = Number(countRows[0]?.total ?? 0);
+      const exportIds = idRows.map((r) => r.id);
+
+      let orderedRecords: any[] = [];
+      let assessmentByProp = new Map<string, PropertyAssessmentSummaryDTO>();
+      let migrationPending = false;
+
+      if (exportIds.length > 0) {
+        const [hydratedRecords, snapshotLoad] = await Promise.all([
+          db.property.findMany({
+            where: { id: { in: exportIds }, ...INVESTOR_ELIGIBLE_WHERE },
+            select: summarySelect,
+          }),
+          loadLatestAssessmentSnapshotsForIdsSafe(db, exportIds),
+        ]);
+
+        const byId = new Map(hydratedRecords.map((r) => [r.id, r]));
+        orderedRecords = exportIds
+          .map((id) => byId.get(id))
+          .filter((r): r is NonNullable<typeof r> => Boolean(r));
+        assessmentByProp = snapshotLoad.byPropertyId;
+        migrationPending = snapshotLoad.migrationPending;
+      }
+
+      const properties = orderedRecords.map((r) =>
+        mapToSummaryDTO(r, publisherContext, assessmentByProp.get(r.id) ?? null)
+      );
+      return {
+        properties,
+        totalMatches,
+        exportedCount: properties.length,
+        limit,
+        truncated: totalMatches > properties.length,
+        assessmentMigrationPending: migrationPending,
+      };
+    } catch (err: unknown) {
+      if (isPrismaMissingTableError(err)) {
+        if (hasActiveSnapshotFilters(filters)) {
+          return {
+            properties: [],
+            totalMatches: 0,
+            exportedCount: 0,
+            limit,
+            truncated: false,
+            assessmentMigrationPending: true,
+          };
+        }
+        const fallback = await listEligiblePropertiesForExport(
+          { ...filters, sortBy: 'pin_asc' },
+          { limit },
+          db
+        );
+        return { ...fallback, assessmentMigrationPending: true };
+      }
+      throw err;
+    }
+  }
+
+  // Path B: Property-native sorting via typed Prisma query + single batched snapshot hydration
+  const where = buildPrismaWhere(filters);
+  const orderBy = buildPropertyNativeOrderBy(sortBy);
+
+  try {
+    const [totalMatches, records, publisherContext] = await Promise.all([
+      db.property.count({ where }),
+      db.property.findMany({
+        where,
+        skip: 0,
+        take: limit,
+        orderBy,
+        select: summarySelect,
+      }),
+      getActiveCodeFeedPublisherContext(db),
+    ]);
+
+    const exportIds = records.map((r) => r.id);
+    const { byPropertyId, migrationPending } =
+      await loadLatestAssessmentSnapshotsForIdsSafe(db, exportIds);
+
+    const properties = records.map((r) =>
+      mapToSummaryDTO(r, publisherContext, byPropertyId.get(r.id) ?? null)
+    );
+    return {
+      properties,
+      totalMatches,
+      exportedCount: properties.length,
+      limit,
+      truncated: totalMatches > properties.length,
+      assessmentMigrationPending: migrationPending,
+    };
+  } catch (err: unknown) {
+    if (isPrismaMissingTableError(err)) {
+      return {
+        properties: [],
+        totalMatches: 0,
+        exportedCount: 0,
+        limit,
+        truncated: false,
+        assessmentMigrationPending: true,
+      };
+    }
+    throw err;
+  }
+}
+
 /**
  * Maps database HotlineReport records into safe, read-only DTOs.
  * Preserves source complaint details, timestamps, and classifications.

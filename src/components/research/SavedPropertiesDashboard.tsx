@@ -4,12 +4,14 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   Bookmark,
   BookmarkX,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Download,
   FileWarning,
   Landmark,
   Loader2,
@@ -22,11 +24,17 @@ import type { LeadStatus, PriorityLevel } from '@/types';
 import {
   LEAD_STATUS_LABELS,
   LEAD_STATUS_VALUES,
+  MAX_SAVED_EXPORT_ROWS,
   MAX_SAVED_SEARCH_QUERY_LENGTH,
   PRIORITY_LEVEL_LABELS,
   PRIORITY_LEVEL_VALUES,
   type SavedListSortOption,
 } from '@/lib/research/constants';
+import {
+  EXCEL_PIN_IMPORT_NOTE,
+  buildSavedExportUrl,
+  downloadCsvFromEndpoint,
+} from '@/lib/export/client-download';
 import type {
   PrivateSavedPropertyRecord,
   SavedPropertiesListResult,
@@ -121,6 +129,12 @@ export function SavedPropertiesDashboard({
 
   const [loading, setLoading] = useState(false);
   const [mutatingPropertyId, setMutatingPropertyId] = useState<string | null>(null);
+  const [exportingCsv, setExportingCsv] = useState(false);
+  const [exportFeedback, setExportFeedback] = useState<{
+    kind: 'success' | 'warning' | 'error';
+    text: string;
+    authExpired?: boolean;
+  } | null>(null);
   const [feedback, setFeedback] = useState<{
     kind: 'success' | 'error';
     text: string;
@@ -130,6 +144,7 @@ export function SavedPropertiesDashboard({
   const safeRefresh = useSafeRouterRefresh();
   const fetchSeqRef = useRef(0);
   const inFlightMutationRef = useRef(false);
+  const exportInFlightRef = useRef(false);
   const lastSyncedVersionRef = useRef<number>(getResearchSyncVersion());
   const latestQueryRef = useRef({
     status: initialFilters?.status ?? ('ALL' as LeadStatus | 'ALL'),
@@ -506,6 +521,71 @@ export function SavedPropertiesDashboard({
     }
   };
 
+  const savedExportUrl = buildSavedExportUrl({
+    status: statusFilter,
+    priority: priorityFilter,
+    q: appliedSearch,
+    sort: sortBy,
+  });
+
+  const handleExportSavedCsv = async () => {
+    if (exportInFlightRef.current || exportingCsv || data.meta.totalRecords === 0) {
+      return;
+    }
+
+    exportInFlightRef.current = true;
+    setExportingCsv(true);
+    setExportFeedback(null);
+
+    try {
+      const result = await downloadCsvFromEndpoint(savedExportUrl, {
+        fallbackFilename: 'dealbeacon-saved-properties.csv',
+      });
+
+      if (!result.ok) {
+        if (result.kind === 'auth_expired') {
+          clearResearchSyncStore();
+          setExportFeedback({
+            kind: 'error',
+            text: result.message,
+            authExpired: true,
+          });
+          return;
+        }
+        setExportFeedback({
+          kind: 'error',
+          text: result.message,
+        });
+        return;
+      }
+
+      const { rowCount, totalMatches, truncated, filename } = result.meta;
+      const exportedDisplay =
+        rowCount !== null ? rowCount.toLocaleString() : data.meta.totalRecords.toLocaleString();
+      const totalDisplay =
+        totalMatches !== null
+          ? totalMatches.toLocaleString()
+          : data.meta.totalRecords.toLocaleString();
+
+      if (truncated) {
+        setExportFeedback({
+          kind: 'warning',
+          text: `Exported ${exportedDisplay} of ${totalDisplay} matching saved properties to ${filename} (capped at ${MAX_SAVED_EXPORT_ROWS.toLocaleString()} rows). Private note content is excluded.`,
+        });
+      } else {
+        setExportFeedback({
+          kind: 'success',
+          text: `Exported ${exportedDisplay} saved ${
+            rowCount === 1 ? 'property' : 'properties'
+          } to ${filename} (private note content excluded; note counts included).`,
+        });
+      }
+    } finally {
+      exportInFlightRef.current = false;
+      setExportingCsv(false);
+    }
+  };
+
   const hasActiveFilters =
     statusFilter !== 'ALL' ||
     priorityFilter !== 'ALL' ||
@@ -514,21 +594,99 @@ export function SavedPropertiesDashboard({
 
   return (
     <div className="space-y-5">
-      {/* Private Workspace Separation Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 rounded-xl bg-white border border-slate-200 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-        <div className="flex items-start sm:items-center gap-2 text-xs text-slate-700">
-          <Lock className="w-4 h-4 text-brand-navy shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
-          <span>
-            <strong className="text-slate-900">Private Investor Workspace</strong> — Lead statuses, priorities, and notes are visible only to your account and are separate from official Douglas County public records.
-          </span>
+      {/* Private Workspace Separation Banner & Saved CSV Export Control */}
+      <div className="rounded-xl bg-white border border-slate-200 shadow-[0_1px_2px_rgba(15,23,42,0.03)] divide-y divide-slate-200/80">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3">
+          <div className="flex items-start sm:items-center gap-2 text-xs text-slate-700">
+            <Lock className="w-4 h-4 text-brand-navy shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+            <span>
+              <strong className="text-slate-900">Private Investor Workspace</strong> — Lead statuses, priorities, and notes are visible only to your account and are separate from official Douglas County public records.
+            </span>
+          </div>
+          <Link
+            href="/properties"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-brand-navy hover:underline whitespace-nowrap shrink-0"
+          >
+            <span>Browse Directory</span>
+            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+          </Link>
         </div>
-        <Link
-          href="/properties"
-          className="inline-flex items-center gap-1 text-xs font-semibold text-brand-navy hover:underline whitespace-nowrap shrink-0"
-        >
-          <span>Browse Directory</span>
-          <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-        </Link>
+
+        <div className="px-4 py-3 space-y-2">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="space-y-0.5 min-w-0">
+              <div className="text-xs font-semibold text-slate-900">
+                Export Saved Properties{' '}
+                <span className="font-normal text-slate-500">
+                  (up to {MAX_SAVED_EXPORT_ROWS.toLocaleString()} saved properties)
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Exports your current filtered and sorted saved list with lead status, priority, and note counts.{' '}
+                <strong className="font-medium text-slate-800">
+                  Private note content is excluded.
+                </strong>
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={exportingCsv || data.meta.totalRecords === 0}
+              data-export-url={savedExportUrl}
+              onClick={handleExportSavedCsv}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-brand-navy border border-slate-300 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 self-start sm:self-center"
+            >
+              {exportingCsv ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                  <span>Exporting CSV...</span>
+                </>
+              ) : (
+                <>
+                  <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Export CSV</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <p className="text-[11px] text-slate-500 leading-snug">
+            {EXCEL_PIN_IMPORT_NOTE}
+          </p>
+
+          {exportFeedback && (
+            <div
+              role={exportFeedback.kind === 'error' ? 'alert' : 'status'}
+              aria-live={exportFeedback.kind === 'error' ? 'assertive' : 'polite'}
+              className={`flex items-start gap-2 px-3 py-2 rounded-lg border text-xs ${
+                exportFeedback.kind === 'error'
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : exportFeedback.kind === 'warning'
+                  ? 'bg-amber-50 border-amber-200 text-amber-950'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              }`}
+            >
+              {exportFeedback.kind === 'error' ? (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" aria-hidden="true" />
+              ) : exportFeedback.kind === 'warning' ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" aria-hidden="true" />
+              )}
+              <div className="space-y-1 min-w-0">
+                <p className="leading-snug">{exportFeedback.text}</p>
+                {exportFeedback.authExpired && (
+                  <Link
+                    href="/login?next=/saved"
+                    className="inline-flex items-center font-semibold text-brand-navy underline"
+                  >
+                    Sign in again
+                  </Link>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Lead Status Funnel Filter Strip */}

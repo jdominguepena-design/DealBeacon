@@ -2,8 +2,6 @@ import React from 'react';
 import Link from 'next/link';
 import {
   listEligibleProperties,
-  EligiblePropertyFilterParams,
-  CodeEnforcementFilterMode,
   PaginationMeta,
   RealPropertySummaryDTO,
 } from '@/lib/repositories/property-repository';
@@ -14,6 +12,7 @@ import {
   PropertySortBar,
 } from '@/components/properties/PropertyFilters';
 import { ActiveFiltersBar } from '@/components/properties/ActiveFiltersBar';
+import { PublicExportControl } from '@/components/properties/PublicExportControl';
 import { DataNoticePopover } from '@/components/ui/DataNoticePopover';
 import {
   buildActiveFilterChips,
@@ -21,15 +20,7 @@ import {
   DiscoveryFilterParams,
   getPaginationWindow,
 } from '@/lib/properties/filter-helpers';
-import {
-  parseAssessedValueBound,
-  parseIsoCalendarDate,
-  sanitizeAuthoritativeZip,
-  sanitizeOutOfStateStatus,
-  sanitizeSchoolDistrictCode,
-  sanitizeSortOption,
-  sanitizeTenureYears,
-} from '@/lib/properties/discovery-constants';
+import { parseDiscoveryFilterParams } from '@/lib/properties/discovery-query';
 import { formatShortDate } from '@/lib/code-enforcement/freshness';
 import { getOptionalSessionUser } from '@/lib/auth';
 import { getSavedStatusMapForProperties } from '@/lib/repositories/investor-research-repository';
@@ -48,156 +39,10 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
   const page = params.page ? parseInt(params.page, 10) : 1;
   const pageSize = 25;
 
-  const repositoryFilters: EligiblePropertyFilterParams = {};
-
-  if (params.query?.trim()) {
-    repositoryFilters.query = params.query.trim();
-  }
-
-  const validZip = sanitizeAuthoritativeZip(params.zip);
-  if (validZip) {
-    repositoryFilters.zip = validZip;
-  }
-
-  const validSchoolDistrict = sanitizeSchoolDistrictCode(params.schoolDistrict);
-  if (validSchoolDistrict) {
-    repositoryFilters.schoolDistrictCode = validSchoolDistrict;
-  }
-
-  const minAssessed = parseAssessedValueBound(params.minAssessedValue);
-  const maxAssessed = parseAssessedValueBound(params.maxAssessedValue);
-  if (minAssessed !== undefined) {
-    repositoryFilters.minAssessedValue = minAssessed;
-  }
-  if (maxAssessed !== undefined) {
-    repositoryFilters.maxAssessedValue = maxAssessed;
-  }
-
-  const validOutOfState = sanitizeOutOfStateStatus(params.outOfStateStatus);
-  if (validOutOfState) {
-    repositoryFilters.outOfStateStatus = validOutOfState;
-  }
-
-  const validTransferredAfter = parseIsoCalendarDate(params.transferredAfter);
-  const validTransferredBefore = parseIsoCalendarDate(params.transferredBefore);
-  if (validTransferredAfter) {
-    repositoryFilters.transferredAfter = validTransferredAfter;
-  }
-  if (validTransferredBefore) {
-    repositoryFilters.transferredBefore = validTransferredBefore;
-  }
-
-  const validTenureYears = sanitizeTenureYears(params.minTransferTenureYears);
-  if (validTenureYears !== undefined) {
-    repositoryFilters.minTransferTenureYears = validTenureYears;
-  }
-
-  const sortBy = sanitizeSortOption(params.sortBy);
-  if (sortBy !== 'pin_asc') {
-    repositoryFilters.sortBy = sortBy;
-  }
-
-  if (params.propertyType && params.propertyType !== 'ALL') {
-    repositoryFilters.propertyType = params.propertyType;
-  }
-
-  if (params.hasBuilding === 'true') {
-    repositoryFilters.hasBuilding = true;
-  } else if (params.hasBuilding === 'false') {
-    repositoryFilters.hasBuilding = false;
-  }
-
-  if (params.hasAuthoritativeAddress === 'true') {
-    repositoryFilters.hasAuthoritativeAddress = true;
-  } else if (params.hasAuthoritativeAddress === 'false') {
-    repositoryFilters.hasAuthoritativeAddress = false;
-  }
-
-  if (params.minYearBuilt) {
-    const min = parseInt(params.minYearBuilt, 10);
-    if (!isNaN(min)) repositoryFilters.minYearBuilt = min;
-  }
-
-  if (params.maxYearBuilt) {
-    const max = parseInt(params.maxYearBuilt, 10);
-    if (!isNaN(max)) repositoryFilters.maxYearBuilt = max;
-  }
-
-  if (params.corporateStatus === 'PROBABLE_CORPORATE_NAME') {
-    repositoryFilters.corporateStatus = 'PROBABLE_CORPORATE_NAME';
-  }
-
-  if (
-    params.absenteeStatus === 'ABSENTEE' ||
-    params.absenteeStatus === 'OWNER_OCCUPIED' ||
-    params.absenteeStatus === 'LIKELY_ABSENTEE_ESTIMATED' ||
-    params.absenteeStatus === 'OWNER_OCCUPIED_ESTIMATED' ||
-    params.absenteeStatus === 'UNKNOWN'
-  ) {
-    repositoryFilters.absenteeStatus = params.absenteeStatus;
-  }
-
-  if (params.hasTaxSaleRecord === 'true') {
-    repositoryFilters.hasTaxSaleRecord = true;
-  } else if (params.hasTaxSaleRecord === 'false') {
-    repositoryFilters.hasTaxSaleRecord = false;
-  }
-
-  if (params.hasPropertyConditionComplaint === 'true') {
-    repositoryFilters.hasPropertyConditionComplaint = true;
-  } else if (params.hasPropertyConditionComplaint === 'false') {
-    repositoryFilters.hasPropertyConditionComplaint = false;
-  }
-
-  if (
-    params.codeEnforcementFilter === 'LATEST_ACTIVE_FEED' ||
-    params.codeEnforcementFilter === 'ABSENT_FROM_ACTIVE_FEED' ||
-    params.codeEnforcementFilter === 'HISTORICAL_ONLY' ||
-    params.codeEnforcementFilter === 'ANY_CODE_CASE'
-  ) {
-    repositoryFilters.codeEnforcementFilter =
-      params.codeEnforcementFilter as CodeEnforcementFilterMode;
-  }
-
-  if (params.hasLatestActiveFeedVacancy === 'true') {
-    repositoryFilters.hasLatestActiveFeedVacancy = true;
-  } else if (params.hasLatestActiveFeedVacancy === 'false') {
-    repositoryFilters.hasLatestActiveFeedVacancy = false;
-  }
-
-  if (params.hasLatestActiveFeedDemoOrder === 'true') {
-    repositoryFilters.hasLatestActiveFeedDemoOrder = true;
-  } else if (params.hasLatestActiveFeedDemoOrder === 'false') {
-    repositoryFilters.hasLatestActiveFeedDemoOrder = false;
-  }
-
-  if (params.hasHistoricalOnlyVacancy === 'true') {
-    repositoryFilters.hasHistoricalOnlyVacancy = true;
-  }
-
-  if (params.hasHistoricalOnlyDemoOrder === 'true') {
-    repositoryFilters.hasHistoricalOnlyDemoOrder = true;
-  }
-
-  const rangeWarnings: string[] = [];
-  if (
-    minAssessed !== undefined &&
-    maxAssessed !== undefined &&
-    minAssessed > maxAssessed
-  ) {
-    rangeWarnings.push(
-      `Minimum assessed value ($${minAssessed.toLocaleString()}) exceeds maximum assessed value ($${maxAssessed.toLocaleString()}).`
-    );
-  }
-  if (
-    validTransferredAfter &&
-    validTransferredBefore &&
-    validTransferredAfter > validTransferredBefore
-  ) {
-    rangeWarnings.push(
-      `Transferred-after date (${validTransferredAfter}) is later than transferred-before date (${validTransferredBefore}).`
-    );
-  }
+  const { filters: repositoryFilters, rangeWarnings } = parseDiscoveryFilterParams(
+    params,
+    { strict: false }
+  );
 
   let propertiesResult: {
     properties: RealPropertySummaryDTO[];
@@ -318,6 +163,17 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
         <div className="min-w-0 space-y-4">
           {/* Sort Selector Bar (URL-backed, visible on desktop & mobile) */}
           <PropertySortBar currentFilters={params} />
+
+          {/* Public Property Discovery CSV Export Control */}
+          {!fetchError && (
+            <PublicExportControl
+              currentFilters={params}
+              isAuthenticated={Boolean(sessionUser)}
+              totalRecords={meta.totalRecords}
+              returnPath={currentDirectoryUrl}
+              hasRangeWarnings={rangeWarnings.length > 0}
+            />
+          )}
 
           {/* Inverted-range validation hint (non-breaking) */}
           {rangeWarnings.length > 0 && (

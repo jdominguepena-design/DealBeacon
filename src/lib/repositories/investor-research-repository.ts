@@ -817,3 +817,226 @@ export async function listSavedPropertiesForUser(
     totalSavedCount,
   };
 }
+
+export interface SavedPropertyExportRow {
+  propertyId: string;
+  status: LeadStatus;
+  priority: PriorityLevel;
+  createdAt: string;
+  updatedAt: string;
+  noteCount: number;
+  property: SavedPropertyListItem['property'];
+}
+
+export interface SavedPropertiesExportResult {
+  items: SavedPropertyExportRow[];
+  totalMatches: number;
+  exportedCount: number;
+  limit: number;
+  truncated: boolean;
+}
+
+export interface ExportSavedPropertiesFilters {
+  status?: LeadStatus;
+  priority?: PriorityLevel;
+  query?: string;
+  sortBy?: SavedListSortOption;
+  limit?: number;
+}
+
+/**
+ * Bounded export query for an authenticated investor's saved Omaha properties.
+ *
+ * Security & Privacy Guarantees:
+ * - Strictly isolates both `saved_properties` and `property_notes` counts to `userId`.
+ * - Enforces Omaha-only eligibility (`INVESTOR_ELIGIBLE_WHERE`).
+ * - Never selects `property_notes.content` — aggregates per-user note counts only.
+ * - Matches `listSavedPropertiesForUser()` filtering and sorting semantics 1:1.
+ * - Capped at `MAX_SAVED_PROPERTIES_PER_USER` (500 rows).
+ */
+export async function listSavedPropertiesForExport(
+  userId: string,
+  filters: ExportSavedPropertiesFilters = {},
+  db: PrismaClient = defaultPrisma
+): Promise<SavedPropertiesExportResult> {
+  const safeUserId = validateEntityId(userId, 'user ID');
+  const rawLimit = filters.limit ?? MAX_SAVED_PROPERTIES_PER_USER;
+  if (
+    !Number.isInteger(rawLimit) ||
+    rawLimit < 1 ||
+    rawLimit > MAX_SAVED_PROPERTIES_PER_USER
+  ) {
+    throw new ResearchValidationError(
+      `Export limit must be an integer between 1 and ${MAX_SAVED_PROPERTIES_PER_USER}.`
+    );
+  }
+  const limit = rawLimit;
+  const sortBy: SavedListSortOption = filters.sortBy ?? 'updated_desc';
+  const trimmedQuery = filters.query?.trim();
+
+  const where: Prisma.SavedPropertyWhereInput = {
+    userId: safeUserId,
+    property: {
+      ...INVESTOR_ELIGIBLE_WHERE,
+      ...(trimmedQuery
+        ? {
+            OR: [
+              { address: { contains: trimmedQuery, mode: 'insensitive' } },
+              { parcelId: { contains: trimmedQuery, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    },
+    ...(filters.status ? { status: filters.status } : {}),
+    ...(filters.priority ? { priority: filters.priority } : {}),
+  };
+
+  const orderBy: Prisma.SavedPropertyOrderByWithRelationInput[] =
+    sortBy === 'created_desc'
+      ? [{ createdAt: 'desc' }, { id: 'desc' }]
+      : [{ updatedAt: 'desc' }, { id: 'desc' }];
+
+  const totalMatches = await db.savedProperty.count({ where });
+
+  const savedRows = await db.savedProperty.findMany({
+    where,
+    orderBy,
+    skip: 0,
+    take: sortBy !== 'assessed_desc' ? limit : MAX_SAVED_PROPERTIES_PER_USER,
+    include: {
+      property: {
+        select: {
+          id: true,
+          parcelId: true,
+          address: true,
+          hasAuthoritativeAddress: true,
+          city: true,
+          state: true,
+          zip: true,
+          propertyType: true,
+          yearBuilt: true,
+          squareFeet: true,
+          ownershipRecords: {
+            where: { isCurrent: true },
+            take: 1,
+            select: { ownerName: true },
+          },
+        },
+      },
+    },
+  });
+
+  const propertyIds = savedRows.map((r) => r.propertyId);
+
+  // Batch-load latest NebraskaMAP assessment snapshots (degrades safely strictly on P2021)
+  const latestAssessmentByProperty = new Map<
+    string,
+    { totalAssessedValue: number | null; assessmentYear: number | null; valuationState: string }
+  >();
+  if (propertyIds.length > 0 && db.parcelAssessmentSnapshot) {
+    try {
+      const snaps = await db.parcelAssessmentSnapshot.findMany({
+        where: { propertyId: { in: propertyIds }, isLatest: true },
+        orderBy: [{ assessmentEffectiveDate: 'desc' }, { extractedAt: 'desc' }],
+        select: {
+          propertyId: true,
+          totalAssessedValue: true,
+          assessmentYear: true,
+          valuationState: true,
+        },
+      });
+      for (const s of snaps) {
+        if (!latestAssessmentByProperty.has(s.propertyId)) {
+          latestAssessmentByProperty.set(s.propertyId, {
+            totalAssessedValue:
+              s.totalAssessedValue !== null && s.totalAssessedValue !== undefined
+                ? Number(s.totalAssessedValue)
+                : null,
+            assessmentYear: s.assessmentYear,
+            valuationState: s.valuationState,
+          });
+        }
+      }
+    } catch (err) {
+      if (!isPrismaMissingTableError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  let orderedSavedRows = savedRows;
+  if (sortBy === 'assessed_desc') {
+    orderedSavedRows = [...savedRows]
+      .sort((a, b) => {
+        const av = latestAssessmentByProperty.get(a.propertyId)?.totalAssessedValue ?? -1;
+        const bv = latestAssessmentByProperty.get(b.propertyId)?.totalAssessedValue ?? -1;
+        if (bv !== av) return bv - av;
+        return b.updatedAt.getTime() - a.updatedAt.getTime();
+      })
+      .slice(0, limit);
+  }
+
+  // Batch-aggregate THIS user's private note counts ONLY (never selects PropertyNote.content)
+  const finalPropertyIds = orderedSavedRows.map((r) => r.propertyId);
+  const noteCountByProperty = new Map<string, number>();
+  if (finalPropertyIds.length > 0) {
+    if (typeof db.propertyNote.groupBy === 'function') {
+      const grouped = await db.propertyNote.groupBy({
+        by: ['propertyId'],
+        where: {
+          userId: safeUserId,
+          propertyId: { in: finalPropertyIds },
+        },
+        _count: { _all: true },
+      });
+      for (const g of grouped) {
+        noteCountByProperty.set(g.propertyId, g._count._all);
+      }
+    } else {
+      const noteRefs = await db.propertyNote.findMany({
+        where: {
+          userId: safeUserId,
+          propertyId: { in: finalPropertyIds },
+        },
+        select: { propertyId: true },
+      });
+      for (const ref of noteRefs) {
+        noteCountByProperty.set(
+          ref.propertyId,
+          (noteCountByProperty.get(ref.propertyId) ?? 0) + 1
+        );
+      }
+    }
+  }
+
+  const items: SavedPropertyExportRow[] = orderedSavedRows.map((row) => ({
+    propertyId: row.propertyId,
+    status: row.status as LeadStatus,
+    priority: row.priority as PriorityLevel,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    noteCount: noteCountByProperty.get(row.propertyId) ?? 0,
+    property: {
+      id: row.property.id,
+      parcelId: row.property.parcelId,
+      address: row.property.address,
+      hasAuthoritativeAddress: row.property.hasAuthoritativeAddress,
+      city: row.property.city,
+      state: row.property.state,
+      zip: row.property.zip,
+      propertyType: row.property.propertyType,
+      yearBuilt: row.property.yearBuilt,
+      squareFeet: row.property.squareFeet,
+      ownerName: row.property.ownershipRecords?.[0]?.ownerName ?? null,
+      assessment: classifyAssessmentSnapshot(latestAssessmentByProperty.get(row.propertyId)),
+    },
+  }));
+
+  return {
+    items,
+    totalMatches,
+    exportedCount: items.length,
+    limit,
+    truncated: totalMatches > items.length,
+  };
+}
