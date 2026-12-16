@@ -23,7 +23,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { verifyNeonDevEndpoints } from '../src/lib/neon-preflight';
 import {
   canonicalizeCountyPin,
@@ -31,6 +31,11 @@ import {
 } from '../src/lib/ingestion/accela-code-enforcement/normalize';
 
 export const AUTHORIZED_NEON_DEV_ENDPOINT = 'ep-restless-bonus-b4xv9ig1';
+export const AUTHORIZED_NEON_DEV_DATABASE = 'dealbeacon';
+export const RECONCILIATION_TX_OPTIONS = {
+  maxWait: 10_000,
+  timeout: 30_000,
+} as const;
 
 export const EXPECTED_PRECONDITIONS = {
   totalDivergentRows: 308,
@@ -76,6 +81,8 @@ export interface ClassifiedPinDivergence {
   bucket: PinDivergenceBucket;
   caseNumber: string;
   violationId: string;
+  currentPropertyId: string;
+  currentMatchStatus: string;
   currentSourcePin: string;
   linkedParcelId: string;
   latestSourcePayloadPin: string | null;
@@ -129,6 +136,7 @@ export function classifyPinDivergenceRow(
 
   // Bucket 1: Pure leading-zero formatting difference (e.g. '726560000' vs '0726560000')
   if (
+    row.matchStatus === 'MATCHED_EXACT_PIN' &&
     /^\d{1,9}$/.test(row.sourcePin.trim()) &&
     canonicalSourcePin === canonicalLinkedPin &&
     hasRawSourceRecord
@@ -137,6 +145,8 @@ export function classifyPinDivergenceRow(
       bucket: 'LEADING_ZERO_FORMATTING',
       caseNumber: row.caseNumber,
       violationId: row.id,
+      currentPropertyId: row.propertyId,
+      currentMatchStatus: row.matchStatus,
       currentSourcePin: row.sourcePin,
       linkedParcelId: row.linkedParcelId,
       latestSourcePayloadPin: row.latestSourcePayloadPin,
@@ -164,6 +174,8 @@ export function classifyPinDivergenceRow(
       bucket: 'LIVE_CROSS_PARCEL_CONFLICT',
       caseNumber: row.caseNumber,
       violationId: row.id,
+      currentPropertyId: row.propertyId,
+      currentMatchStatus: row.matchStatus,
       currentSourcePin: row.sourcePin,
       linkedParcelId: row.linkedParcelId,
       latestSourcePayloadPin: row.latestSourcePayloadPin,
@@ -194,6 +206,8 @@ export function classifyPinDivergenceRow(
       bucket: 'UNVERIFIED_PIN_TRANSITION',
       caseNumber: row.caseNumber,
       violationId: row.id,
+      currentPropertyId: row.propertyId,
+      currentMatchStatus: row.matchStatus,
       currentSourcePin: row.sourcePin,
       linkedParcelId: row.linkedParcelId,
       latestSourcePayloadPin: row.latestSourcePayloadPin,
@@ -217,6 +231,8 @@ export function classifyPinDivergenceRow(
     bucket: 'UNCLASSIFIED_ABORT',
     caseNumber: row.caseNumber,
     violationId: row.id,
+    currentPropertyId: row.propertyId,
+    currentMatchStatus: row.matchStatus,
     currentSourcePin: row.sourcePin,
     linkedParcelId: row.linkedParcelId,
     latestSourcePayloadPin: row.latestSourcePayloadPin,
@@ -304,6 +320,127 @@ export function validateReconciliationPreconditions(
   };
 }
 
+/**
+ * Builds a single parameterized PostgreSQL bulk UPDATE for exclusively the classified
+ * leading-zero formatting rows. Every row is guarded by exact (id, propertyId, sourcePin),
+ * `matchStatus = 'MATCHED_EXACT_PIN'`, valid linked property, canonicalized PIN equality,
+ * and presence of an immutable `latestSourceRecordId`. Never modifies `propertyId` or `matchStatus`.
+ */
+export function buildFormattingBulkUpdateSql(
+  formattingRows: ClassifiedPinDivergence[]
+): Prisma.Sql {
+  if (formattingRows.length === 0) {
+    throw new Error('Cannot construct bulk formatting UPDATE for 0 rows.');
+  }
+
+  const seenIds = new Set<string>();
+  const valueTuples = formattingRows.map((row) => {
+    if (row.bucket !== 'LEADING_ZERO_FORMATTING') {
+      throw new Error(
+        `Refusing to include non-formatting case ${row.caseNumber} (${row.bucket}) in bulk formatting UPDATE.`
+      );
+    }
+    if (row.currentMatchStatus !== 'MATCHED_EXACT_PIN') {
+      throw new Error(
+        `Refusing to include ${row.caseNumber} with matchStatus="${row.currentMatchStatus}" in bulk formatting UPDATE.`
+      );
+    }
+    if (!row.violationId || !row.currentPropertyId) {
+      throw new Error(
+        `Missing violationId or propertyId for formatting case ${row.caseNumber}.`
+      );
+    }
+    if (canonicalizeCountyPin(row.currentSourcePin) !== row.linkedParcelId) {
+      throw new Error(
+        `Canonical PIN mismatch for formatting case ${row.caseNumber}: "${row.currentSourcePin}" vs "${row.linkedParcelId}".`
+      );
+    }
+    if (seenIds.has(row.violationId)) {
+      throw new Error(`Duplicate violationId "${row.violationId}" in bulk formatting UPDATE.`);
+    }
+    seenIds.add(row.violationId);
+
+    return Prisma.sql`(${row.violationId}, ${row.currentPropertyId}, ${row.currentSourcePin})`;
+  });
+
+  return Prisma.sql`
+    UPDATE "code_violations" AS cv
+    SET "sourcePin" = p."parcelId",
+        "updatedAt" = NOW()
+    FROM "properties" AS p,
+         (VALUES ${Prisma.join(valueTuples, ', ')}) AS target(id, expected_property_id, expected_source_pin)
+    WHERE cv."id" = target.id
+      AND cv."propertyId" = target.expected_property_id
+      AND cv."sourcePin" = target.expected_source_pin
+      AND cv."propertyId" = p."id"
+      AND cv."propertyId" IS NOT NULL
+      AND cv."matchStatus" = 'MATCHED_EXACT_PIN'
+      AND cv."sourcePin" <> p."parcelId"
+      AND TRIM(cv."sourcePin") ~ '^[0-9]{1,9}$'
+      AND LPAD(TRIM(cv."sourcePin"), 10, '0') = p."parcelId"
+      AND cv."latestSourceRecordId" IS NOT NULL
+  `;
+}
+
+export interface GuardedQuarantineUpdateArgs {
+  where: {
+    id: string;
+    propertyId: string;
+    sourcePin: string;
+    matchStatus: string;
+  };
+  data: {
+    propertyId: null;
+    matchStatus: 'PIN_CONFLICT_REVIEW_REQUIRED' | 'PIN_TRANSITION_PENDING_VERIFICATION';
+  };
+}
+
+/**
+ * Builds a guarded Prisma `updateMany` payload for a single quarantine case, requiring
+ * exact pre-classified (id, propertyId, sourcePin, matchStatus) preconditions and
+ * updating strictly `propertyId = null` + the target quarantine status while preserving
+ * historical `sourcePin` and `originalAddress`.
+ */
+export function buildGuardedQuarantineUpdateArgs(
+  row: ClassifiedPinDivergence
+): GuardedQuarantineUpdateArgs {
+  const targetStatus = row.proposedUpdate?.matchStatus;
+  if (
+    row.bucket !== 'LIVE_CROSS_PARCEL_CONFLICT' &&
+    row.bucket !== 'UNVERIFIED_PIN_TRANSITION'
+  ) {
+    throw new Error(
+      `Refusing to build quarantine update for non-quarantine case ${row.caseNumber} (${row.bucket}).`
+    );
+  }
+  if (
+    targetStatus !== 'PIN_CONFLICT_REVIEW_REQUIRED' &&
+    targetStatus !== 'PIN_TRANSITION_PENDING_VERIFICATION'
+  ) {
+    throw new Error(
+      `Invalid target quarantine matchStatus "${String(targetStatus)}" for ${row.caseNumber}.`
+    );
+  }
+  if (!row.violationId || !row.currentPropertyId || !row.currentSourcePin || !row.currentMatchStatus) {
+    throw new Error(
+      `Incomplete row-state preconditions for quarantine case ${row.caseNumber}.`
+    );
+  }
+
+  return {
+    where: {
+      id: row.violationId,
+      propertyId: row.currentPropertyId,
+      sourcePin: row.currentSourcePin,
+      matchStatus: row.currentMatchStatus,
+    },
+    data: {
+      propertyId: null,
+      matchStatus: targetStatus,
+    },
+  };
+}
+
 async function main() {
   const args = new Set(process.argv.slice(2));
   const applyMode = args.has('--apply');
@@ -325,6 +462,11 @@ async function main() {
   const verifiedEndpoint = verifyNeonDevEndpoints({
     expectedEndpointId: AUTHORIZED_NEON_DEV_ENDPOINT,
   });
+  if (verifiedEndpoint.database !== AUTHORIZED_NEON_DEV_DATABASE) {
+    throw new Error(
+      `FAIL CLOSED: Verified database "${verifiedEndpoint.database}" does not match authorized Neon DEV database "${AUTHORIZED_NEON_DEV_DATABASE}".`
+    );
+  }
 
   const prisma = new PrismaClient();
   try {
@@ -488,46 +630,69 @@ async function main() {
       return;
     }
 
-    // --apply path (NEVER executed during Phase 1B-Code)
-    let writesExecuted = 0;
-    await prisma.$transaction(async (tx) => {
-      for (const row of formattingRows) {
-        if (!row.proposedUpdate?.sourcePin) continue;
-        await tx.codeViolation.update({
-          where: { id: row.violationId },
-          data: { sourcePin: row.proposedUpdate.sourcePin },
-        });
-        writesExecuted++;
-      }
+    // --apply path: single atomic transaction (1 parameterized bulk UPDATE for 303 formatting rows
+    // + 5 guarded updateMany calls for quarantine rows + in-transaction post-apply invariant check).
+    // Never automatically retries on failure; any mismatch rolls back cleanly.
+    const bulkFormattingSql = buildFormattingBulkUpdateSql(formattingRows);
+    const quarantineTargets = [...conflictRows, ...transitionRows];
+    const guardedQuarantinePlans = quarantineTargets.map((row) => ({
+      caseNumber: row.caseNumber,
+      bucket: row.bucket,
+      args: buildGuardedQuarantineUpdateArgs(row),
+    }));
 
-      for (const row of [...conflictRows, ...transitionRows]) {
-        if (!row.proposedUpdate?.matchStatus) continue;
-        await tx.codeViolation.update({
-          where: { id: row.violationId },
-          data: {
-            propertyId: null,
-            matchStatus: row.proposedUpdate.matchStatus,
-          },
-        });
-        writesExecuted++;
-      }
+    let formattingUpdatedCount = 0;
+    let quarantineUpdatedCount = 0;
 
-      const remaining = await tx.$queryRaw<Array<{ cnt: bigint }>>`
-        SELECT COUNT(*)::bigint AS cnt
-        FROM "code_violations" cv
-        INNER JOIN "properties" p ON p."id" = cv."propertyId"
-        WHERE cv."matchStatus" = 'MATCHED_EXACT_PIN'
-          AND cv."sourcePin" <> p."parcelId"
-      `;
-      if (Number(remaining[0]?.cnt ?? 0) !== 0) {
-        throw new Error(
-          `POST-APPLY INVARIANT FAILED: ${remaining[0]?.cnt} MATCHED_EXACT_PIN rows still diverge from parcelId; rolling back transaction.`
-        );
-      }
-    });
+    await prisma.$transaction(
+      async (tx) => {
+        const bulkAffected = Number(await tx.$executeRaw(bulkFormattingSql));
+        if (bulkAffected !== formattingRows.length) {
+          throw new Error(
+            `PRECONDITION/COUNT MISMATCH: Bulk formatting UPDATE affected ${bulkAffected} rows, expected exactly ${formattingRows.length}; rolling back transaction.`
+          );
+        }
+        formattingUpdatedCount = bulkAffected;
 
+        for (const plan of guardedQuarantinePlans) {
+          const res = await tx.codeViolation.updateMany(plan.args);
+          if (res.count !== 1) {
+            throw new Error(
+              `PRECONDITION/COUNT MISMATCH: Guarded quarantine update for ${plan.caseNumber} (${plan.bucket}) affected ${res.count} rows, expected exactly 1; rolling back transaction.`
+            );
+          }
+          quarantineUpdatedCount += res.count;
+        }
+
+        const remaining = await tx.$queryRaw<Array<{ cnt: bigint }>>`
+          SELECT COUNT(*)::bigint AS cnt
+          FROM "code_violations" cv
+          INNER JOIN "properties" p ON p."id" = cv."propertyId"
+          WHERE cv."matchStatus" = 'MATCHED_EXACT_PIN'
+            AND cv."sourcePin" <> p."parcelId"
+        `;
+        if (Number(remaining[0]?.cnt ?? 0) !== 0) {
+          throw new Error(
+            `POST-APPLY INVARIANT FAILED: ${remaining[0]?.cnt} MATCHED_EXACT_PIN rows still diverge from parcelId; rolling back transaction.`
+          );
+        }
+      },
+      RECONCILIATION_TX_OPTIONS
+    );
+
+    const writesExecuted = formattingUpdatedCount + quarantineUpdatedCount;
     report.writesExecuted = writesExecuted;
-    console.log(JSON.stringify(report, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          ...report,
+          formattingUpdatedCount,
+          quarantineUpdatedCount,
+        },
+        null,
+        2
+      )
+    );
   } finally {
     await prisma.$disconnect();
   }
