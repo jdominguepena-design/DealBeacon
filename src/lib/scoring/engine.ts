@@ -13,6 +13,7 @@ import { isInvestorEligible } from '../geo/eligibility';
 import {
   assessCodeViolation,
   CodeViolationAssessment,
+  filterNonQuarantinedCodeViolations,
   formatShortDate,
   getViolationFilingDate,
 } from '../code-enforcement/freshness';
@@ -165,9 +166,9 @@ export function calculateOpportunityScore(
   financialPoints = Math.min(financialPoints, cfgFin.maxPoints);
 
   // 2. PROPERTY DISTRESS RULES (Max 35 pts) — Provenance- & Publisher-Freshness-Aware
-  // NOTE: Unverified Omaha 311 Hotline reports (context.hotlineReports) are intentionally excluded
-  // from official code-enforcement scoring and contribute 0 points.
-  const violations = context.codeViolations || [];
+  // NOTE: Unverified Omaha 311 Hotline reports (context.hotlineReports) and quarantined
+  // code violations (PIN conflict / unverified transition) contribute strictly 0 points.
+  const violations = filterNonQuarantinedCodeViolations(context.codeViolations);
   const assessedViolations = violations.map((violation) => ({
     violation,
     assessment: assessCodeViolation(violation, {

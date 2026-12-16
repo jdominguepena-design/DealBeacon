@@ -21,10 +21,14 @@ import {
   getPaginationWindow,
 } from '@/lib/properties/filter-helpers';
 import { parseDiscoveryFilterParams } from '@/lib/properties/discovery-query';
-import { formatShortDate } from '@/lib/code-enforcement/freshness';
+import { buildDirectoryCodeFreshnessContext } from '@/lib/code-enforcement/freshness';
 import { getOptionalSessionUser } from '@/lib/auth';
 import { getSavedStatusMapForProperties } from '@/lib/repositories/investor-research-repository';
-import type { LeadStatus, PriorityLevel } from '@/types';
+import type {
+  CodeEnforcementPublisherContext,
+  LeadStatus,
+  PriorityLevel,
+} from '@/types';
 import { AlertCircle, AlertTriangle, ChevronLeft, ChevronRight } from 'lucide-react';
 
 export const dynamic = 'force-dynamic';
@@ -47,6 +51,7 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
   let propertiesResult: {
     properties: RealPropertySummaryDTO[];
     meta: PaginationMeta;
+    codeEnforcementPublisherContext?: CodeEnforcementPublisherContext | null;
     assessmentMigrationPending?: boolean;
   } | null = null;
   let fetchError: string | null = null;
@@ -74,21 +79,14 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
     hasNextPage: false,
   };
 
-  // Extract active-feed publisher freshness context from returned DTOs without additional DB queries
-  const activeFeedSummary = properties.find(
+  // Derive active-feed publisher freshness directly from authoritative IngestionRun context
+  // so publisher update vs DealBeacon retrieval dates remain visible even on 0-row filtered views.
+  const pageHasActiveCodeRow = properties.some(
     (p) => p.codeEnforcementSummary?.hasLatestActiveFeedCase
-  )?.codeEnforcementSummary;
-
-  const freshnessContext = activeFeedSummary
-    ? {
-        hasStaleActiveFeed: activeFeedSummary.publisherFreshnessState === 'STALE',
-        publisherDateFormatted: formatShortDate(
-          activeFeedSummary.publisherLayerLastEditAt ||
-            activeFeedSummary.latestPublisherUpdateAt
-        ),
-        daysSinceUpdate: activeFeedSummary.daysSincePublisherUpdate,
-      }
-    : null;
+  );
+  const freshnessContext = buildDirectoryCodeFreshnessContext(
+    propertiesResult?.codeEnforcementPublisherContext ?? null
+  );
 
   const activeChips = buildActiveFilterChips(params);
   const hasActiveFilters = activeChips.length > 0;
@@ -149,7 +147,11 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
               </span>
             )}
           </div>
-          <DataNoticePopover label="Data Notice" align="right" />
+          <DataNoticePopover
+            label="Data Notice"
+            align="right"
+            activeCodeFreshness={freshnessContext}
+          />
         </div>
       </div>
 
@@ -194,6 +196,7 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
           <ActiveFiltersBar
             currentFilters={params}
             freshnessContext={freshnessContext}
+            pageHasActiveCodeRow={pageHasActiveCodeRow}
             assessmentMigrationPending={Boolean(propertiesResult?.assessmentMigrationPending)}
           />
 

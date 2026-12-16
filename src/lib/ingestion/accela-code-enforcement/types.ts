@@ -39,6 +39,12 @@ export type ActiveViolationFeedStatus =
   | 'ABSENT_FROM_LATEST_ACTIVE'
   | 'HISTORICAL_BASELINE_ONLY';
 
+export type CodeViolationMatchStatus =
+  | 'MATCHED_EXACT_PIN'
+  | 'UNMATCHED_COUNTY_PIN'
+  | 'PIN_CONFLICT_REVIEW_REQUIRED'
+  | 'PIN_TRANSITION_PENDING_VERIFICATION';
+
 export type CollectorMode = 'incremental' | 'full';
 export type CollectorSource = 'historical' | 'active';
 
@@ -94,6 +100,8 @@ export interface AccelaCollectorResult {
   upstreamMaxCaseUpdatedAt: string | null;
   matchedCount: number;
   unmatchedCount: number;
+  pinConflictCount: number;
+  pinTransitionPendingCount: number;
   activeViolationsCount: number;
   activeCitationsCount: number;
   pendingInspectionsCount: number;

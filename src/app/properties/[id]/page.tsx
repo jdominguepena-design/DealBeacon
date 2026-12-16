@@ -143,7 +143,9 @@ export default async function PropertyDetailPage({
               badge={property.codeEnforcementSummary.primaryBadge}
             />
           )}
-          {property.hasTaxSaleRecord && <TaxSaleSnapshotBadge />}
+          {property.hasTaxSaleRecord && (
+            <TaxSaleSnapshotBadge taxYears={property.taxSaleYears} />
+          )}
           {property.hasPropertyConditionComplaint && <UnverifiedHotlineBadge />}
         </div>
 

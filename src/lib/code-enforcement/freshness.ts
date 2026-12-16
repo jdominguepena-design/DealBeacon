@@ -23,6 +23,93 @@ export const OPEN_OR_PENDING_OFFICIAL_STAGES = new Set<string>([
   'INSPECTION_PENDING',
 ]);
 
+/**
+ * CodeViolation match statuses that are fail-closed quarantined due to cross-parcel PIN
+ * conflicts or unverified historical-to-active PIN transitions.
+ * Quarantined rows must never contribute to active-code filters, distress badges,
+ * property summaries, CSV indicators, or future distress scoring.
+ */
+export const QUARANTINED_CODE_VIOLATION_MATCH_STATUSES = [
+  'PIN_CONFLICT_REVIEW_REQUIRED',
+  'PIN_TRANSITION_PENDING_VERIFICATION',
+] as const;
+
+export function isQuarantinedCodeViolationMatchStatus(
+  matchStatus?: string | null
+): boolean {
+  return (
+    matchStatus === 'PIN_CONFLICT_REVIEW_REQUIRED' ||
+    matchStatus === 'PIN_TRANSITION_PENDING_VERIFICATION'
+  );
+}
+
+export function filterNonQuarantinedCodeViolations<
+  T extends { matchStatus?: string | null }
+>(violations: T[] | null | undefined): T[] {
+  if (!violations || violations.length === 0) return [];
+  return violations.filter((v) => !isQuarantinedCodeViolationMatchStatus(v.matchStatus));
+}
+
+export interface DirectoryCodeFreshnessContext {
+  hasStaleActiveFeed: boolean;
+  publisherFreshnessState: PublisherFreshnessState;
+  /** Formatted municipal publisher edit/update date (NEVER DealBeacon retrieval date) */
+  publisherDateFormatted: string | null;
+  /** Formatted DealBeacon retrieval / sync check date (kept strictly separate) */
+  retrievedDateFormatted: string | null;
+  /** Formatted max per-case publisher update date when distinct from layer edit date */
+  maxCaseUpdatedFormatted: string | null;
+  daysSinceUpdate: number | null;
+}
+
+/**
+ * Builds directory-level active-code freshness metadata directly from authoritative
+ * IngestionRun publisher context so warnings stay visible even on 0-row filtered views
+ * and DealBeacon retrieval dates are never conflated with municipal publisher dates.
+ */
+export function buildDirectoryCodeFreshnessContext(
+  publisherContext?: CodeEnforcementPublisherContext | null,
+  referenceDate: Date = new Date()
+): DirectoryCodeFreshnessContext | null {
+  if (!publisherContext) return null;
+
+  const {
+    canonicalPublisherTimestamp,
+    publisherLayerLastEditAt,
+    publisherMaxCaseUpdatedAt,
+  } = resolveActiveFeedPublisherDates(publisherContext, null);
+
+  const retrievedIso = toIsoOrNull(publisherContext.lastObservedAt);
+  if (!canonicalPublisherTimestamp && !retrievedIso) {
+    return null;
+  }
+
+  const { publisherFreshnessState, daysSincePublisherUpdate } =
+    evaluateCodeEnforcementPublisherFreshness(
+      canonicalPublisherTimestamp,
+      'PRESENT_IN_ACTIVE_FEED',
+      referenceDate
+    );
+
+  const publisherDateFormatted = formatShortDate(
+    publisherLayerLastEditAt || publisherMaxCaseUpdatedAt
+  );
+  const maxCaseUpdatedFormatted = formatShortDate(publisherMaxCaseUpdatedAt);
+  const retrievedDateFormatted = formatShortDate(retrievedIso);
+
+  return {
+    hasStaleActiveFeed: publisherFreshnessState === 'STALE',
+    publisherFreshnessState,
+    publisherDateFormatted,
+    retrievedDateFormatted,
+    maxCaseUpdatedFormatted:
+      maxCaseUpdatedFormatted && maxCaseUpdatedFormatted !== publisherDateFormatted
+        ? maxCaseUpdatedFormatted
+        : null,
+    daysSinceUpdate: daysSincePublisherUpdate,
+  };
+}
+
 export type CodeViolationEvidenceTier =
   | 'LATEST_ACTIVE_FEED'
   | 'PREVIOUSLY_IN_ACTIVE_FEED_UNCONFIRMED'
@@ -612,7 +699,7 @@ export function summarizePropertyCodeEnforcement(
   violations: Array<Partial<CodeViolationDTO>> | null | undefined,
   options: CodeViolationAssessmentOptions = {}
 ): PropertyCodeEnforcementSummary {
-  const list = violations ?? [];
+  const list = filterNonQuarantinedCodeViolations(violations);
   const assessments = list.map((v) => assessCodeViolation(v, options));
 
   let inLatestActiveFeedCount = 0;

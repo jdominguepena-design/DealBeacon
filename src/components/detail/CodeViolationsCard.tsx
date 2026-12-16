@@ -3,7 +3,9 @@ import { CodeEnforcementPublisherContext, CodeViolationDTO } from '@/types';
 import {
   ACTIVE_FEED_PUBLISHER_STALE_DAYS,
   assessCodeViolation,
+  buildDirectoryCodeFreshnessContext,
   CodeViolationEvidenceTier,
+  filterNonQuarantinedCodeViolations,
   formatShortDate,
   resolveActiveFeedPublisherDates,
   summarizePropertyCodeEnforcement,
@@ -34,12 +36,16 @@ const TIER_SORT_ORDER: Record<CodeViolationEvidenceTier, number> = {
   HISTORICAL_OTHER: 5,
 };
 
+const OMAHA_ACCELA_ENFORCEMENT_PORTAL_URL =
+  'https://aca-prod.accela.com/OMAHA/Cap/CapHome.aspx?module=Enforcement&TabName=Enforcement';
+
 export function CodeViolationsCard({
   violations,
   publisherContext,
 }: CodeViolationsCardProps) {
-  const records = violations || [];
+  const records = filterNonQuarantinedCodeViolations(violations);
   const summary = summarizePropertyCodeEnforcement(records, { publisherContext });
+  const feedFreshness = buildDirectoryCodeFreshnessContext(publisherContext);
 
   const assessed = records
     .map((v) => ({
@@ -156,7 +162,7 @@ export function CodeViolationsCard({
                 <span className="inline-flex items-center gap-1">
                   <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" aria-hidden="true" />
                   <span>
-                    City Layer Last Modified:{' '}
+                    City Publisher Last Updated:{' '}
                     <strong className="text-slate-900">{layerModifiedDate}</strong>
                     {summary.publisherFreshnessState === 'STALE' &&
                     summary.daysSincePublisherUpdate !== null
@@ -168,7 +174,7 @@ export function CodeViolationsCard({
                 <span className="inline-flex items-center gap-1">
                   <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" aria-hidden="true" />
                   <span>
-                    City Active Feed Updated:{' '}
+                    City Publisher Last Updated:{' '}
                     <strong className="text-slate-900">{canonicalPubDate}</strong>
                     {summary.publisherFreshnessState === 'STALE' &&
                     summary.daysSincePublisherUpdate !== null
@@ -180,22 +186,31 @@ export function CodeViolationsCard({
 
               {maxCaseUpdatedDate && maxCaseUpdatedDate !== layerModifiedDate && (
                 <span>
-                  Latest Case Record Update:{' '}
+                  Latest City Case Update:{' '}
                   <strong className="text-slate-900">{maxCaseUpdatedDate}</strong>
                 </span>
               )}
 
               {activeFeedObservedDate && (
                 <span>
-                  DealBeacon Last Synced Active Feed:{' '}
+                  DealBeacon Last Retrieved:{' '}
                   <strong className="text-slate-900">{activeFeedObservedDate}</strong>
                 </span>
               )}
             </div>
 
             <p className="text-[11px] text-slate-600 leading-relaxed">
-              <strong className="text-slate-800">In Latest Active Feed</strong> indicates membership in DealBeacon&apos;s latest imported Omaha active snapshot, not independent proof that a violation remains open today.{' '}
-              <strong className="text-slate-800">Historical 2024 Baseline</strong> records were never observed in the active feed and are preserved for audit history without asserting current enforcement status. Absence from the active feed does not confirm official closure.
+              <strong className="text-slate-800">In Latest Active Feed</strong> indicates membership in DealBeacon&apos;s latest imported Omaha active snapshot, not independent proof that a violation remains open today. A recent DealBeacon retrieval date does not mean the City has published newer updates.{' '}
+              <strong className="text-slate-800">Historical 2024 Baseline</strong> records were never observed in the active feed and are preserved for audit history without asserting current enforcement status. Absence from the active feed does not confirm official closure.{' '}
+              <a
+                href={OMAHA_ACCELA_ENFORCEMENT_PORTAL_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-0.5 font-semibold text-brand-navy hover:text-blue-700 underline underline-offset-2 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              >
+                <span>Verify live status on Omaha Permits Portal</span>
+                <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+              </a>
             </p>
           </div>
         )}
@@ -210,8 +225,43 @@ export function CodeViolationsCard({
               No municipal code enforcement cases found in imported datasets
             </p>
             <p className="text-xs text-slate-600 max-w-xl mx-auto leading-relaxed">
-              No matched housing inspection cases or citations appear in Omaha&apos;s imported active or 2024 historical Accela datasets for this parcel. This does not certify the absence of unrecorded or unlinked cases.
+              No matched housing inspection cases or citations appear in Omaha&apos;s imported active or 2024 historical Accela datasets for this parcel. This does not certify the absence of unrecorded, newer, or unlinked cases.
             </p>
+            {(feedFreshness?.publisherDateFormatted || feedFreshness?.retrievedDateFormatted) && (
+              <p className="text-[11px] text-slate-600 max-w-xl mx-auto pt-1 leading-relaxed">
+                {feedFreshness.publisherDateFormatted && (
+                  <>
+                    City publisher last updated active feed:{' '}
+                    <strong className="text-slate-800">
+                      {feedFreshness.publisherDateFormatted}
+                    </strong>
+                    {feedFreshness.hasStaleActiveFeed &&
+                    feedFreshness.daysSinceUpdate !== null
+                      ? ` (stale: ${Math.round(feedFreshness.daysSinceUpdate)}d > ${ACTIVE_FEED_PUBLISHER_STALE_DAYS}d)`
+                      : ''}
+                    .{' '}
+                  </>
+                )}
+                {feedFreshness.retrievedDateFormatted && (
+                  <>
+                    DealBeacon last retrieved:{' '}
+                    <strong className="text-slate-800">
+                      {feedFreshness.retrievedDateFormatted}
+                    </strong>
+                    .{' '}
+                  </>
+                )}
+                <a
+                  href={OMAHA_ACCELA_ENFORCEMENT_PORTAL_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-0.5 font-semibold text-blue-700 hover:text-blue-800 underline underline-offset-2 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                >
+                  <span>Check Omaha Permits Portal</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                </a>
+              </p>
+            )}
           </div>
         ) : (
           <div className="space-y-3.5">
@@ -405,14 +455,14 @@ export function CodeViolationsCard({
                   <div className="pt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 text-[11px] text-slate-600">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <span>
-                        City record updated:{' '}
+                        City case last updated:{' '}
                         <strong className="text-slate-800">
                           {sourceUpdateStr || 'Not provided'}
                         </strong>
                       </span>
                       {lastSeenStr && (
                         <span>
-                          DealBeacon active-feed check:{' '}
+                          DealBeacon last retrieved:{' '}
                           <strong className="text-slate-800">{lastSeenStr}</strong>
                           {firstSeenStr && firstSeenStr !== lastSeenStr
                             ? ` (first seen ${firstSeenStr})`

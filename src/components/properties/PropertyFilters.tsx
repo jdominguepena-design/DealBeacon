@@ -732,7 +732,7 @@ function FilterFields({
               <span>Tax-Sale Snapshot</span>
             </span>
             <span className="block text-[11px] text-slate-500 mt-0.5 leading-snug">
-              Annual Treasurer roll listing; not active foreclosure
+              Annual Treasurer roll (year shown on badge); not current delinquency or foreclosure
             </span>
           </span>
         </label>

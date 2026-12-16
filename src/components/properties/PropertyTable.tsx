@@ -363,7 +363,9 @@ export function PropertyTable({
                             ?.hasLatestActiveFeedVacancy && (
                             <ActiveVacancyFlagBadge />
                           )}
-                          {prop.hasTaxSaleRecord && <TaxSaleSnapshotBadge />}
+                          {prop.hasTaxSaleRecord && (
+                            <TaxSaleSnapshotBadge taxYears={prop.taxSaleYears} />
+                          )}
                           {prop.hasPropertyConditionComplaint && (
                             <UnverifiedHotlineBadge />
                           )}
@@ -572,7 +574,9 @@ export function PropertyTable({
                     {prop.codeEnforcementSummary?.hasLatestActiveFeedVacancy && (
                       <ActiveVacancyFlagBadge />
                     )}
-                    {prop.hasTaxSaleRecord && <TaxSaleSnapshotBadge />}
+                    {prop.hasTaxSaleRecord && (
+                      <TaxSaleSnapshotBadge taxYears={prop.taxSaleYears} />
+                    )}
                     {prop.hasPropertyConditionComplaint && (
                       <UnverifiedHotlineBadge />
                     )}

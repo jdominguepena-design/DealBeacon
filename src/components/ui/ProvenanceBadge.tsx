@@ -75,18 +75,77 @@ export function CodeEnforcementProvenanceBadge({
 }
 
 /**
+ * Formats observed Douglas County annual tax-sale roll years into a compact, accurate
+ * badge label and tooltip without ever fabricating a missing year or implying foreclosure.
+ */
+export function formatTaxSaleBadgeCopy(taxYears?: string[] | null): {
+  label: string;
+  tooltip: string;
+} {
+  const uniqueYears = Array.from(
+    new Set(
+      (taxYears ?? [])
+        .map((y) => (typeof y === 'string' ? y.trim() : ''))
+        .filter((y) => y.length > 0)
+    )
+  ).sort((a, b) => {
+    const numA = Number(a);
+    const numB = Number(b);
+    if (Number.isFinite(numA) && Number.isFinite(numB) && numA !== numB) {
+      return numA - numB;
+    }
+    return a.localeCompare(b);
+  });
+
+  if (uniqueYears.length === 0) {
+    return {
+      label: 'Tax-Sale Snapshot (Year Unspecified)',
+      tooltip:
+        'Douglas County annual tax-sale snapshot record on file (roll year unspecified in source). Does not prove current unpaid delinquency or active foreclosure.',
+    };
+  }
+
+  if (uniqueYears.length === 1) {
+    const year = uniqueYears[0];
+    return {
+      label: `Tax-Sale (${year})`,
+      tooltip: `Douglas County ${year} annual tax-sale snapshot record on file (roll year, not DealBeacon retrieval date). Does not prove current unpaid delinquency or active foreclosure.`,
+    };
+  }
+
+  const first = uniqueYears[0];
+  const last = uniqueYears[uniqueYears.length - 1];
+  const allNumeric = uniqueYears.every((y) => /^\d{4}$/.test(y));
+  const isContiguousRange =
+    allNumeric && Number(last) - Number(first) === uniqueYears.length - 1;
+  const label = isContiguousRange
+    ? `Tax-Sale (${first}–${last})`
+    : `Tax-Sale (${uniqueYears.join(', ')})`;
+
+  return {
+    label,
+    tooltip: `Douglas County annual tax-sale snapshot records on file for roll years ${uniqueYears.join(', ')}. Does not prove current unpaid delinquency or active foreclosure.`,
+  };
+}
+
+/**
  * Distinct light-theme badges for non-code public-record signals.
  * 311 complaints ALWAYS use a dashed border to visually separate unverified citizen input
  * from official municipal citations.
  */
-export function TaxSaleSnapshotBadge() {
+export function TaxSaleSnapshotBadge({
+  taxYears,
+}: {
+  taxYears?: string[] | null;
+}) {
+  const { label, tooltip } = formatTaxSaleBadgeCopy(taxYears);
   return (
     <span
       className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-300 whitespace-nowrap"
-      title="Douglas County annual tax-sale snapshot record on file. Does not indicate active foreclosure or current delinquency."
+      title={tooltip}
     >
       <Landmark className="w-3 h-3 text-amber-700 shrink-0" aria-hidden="true" />
-      <span>Tax-Sale Snapshot</span>
+      <span>{label}</span>
     </span>
   );
 }
