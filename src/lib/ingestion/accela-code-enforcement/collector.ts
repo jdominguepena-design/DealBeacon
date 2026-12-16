@@ -14,11 +14,14 @@ import {
 import {
   areAccelaPayloadsEquivalent,
   buildVersionedAccelaSourceRecordId,
+  canonicalizeCountyPin,
   classifyEnforcementStage,
   computeAccelaContentHash,
   deriveViolationSeverity,
   parseAccelaDate,
+  resolveCodeViolationPinUpdate,
   resolveExistingSourceContentHash,
+  type CodeViolationPinUpdateDecision,
 } from './normalize';
 
 export const HISTORICAL_ACCELA_SOURCE = 'OMAHA_ACCELA_CODE_ENFORCEMENT';
@@ -106,7 +109,9 @@ interface ExistingViolationLookupRow {
   sourceName?: string;
   sourcePin?: string;
   propertyId?: string | null;
+  property?: { parcelId: string } | null;
   matchStatus?: string;
+  accelaUrl?: string | null;
   enforcementStage?: string;
   severity?: string;
   activeFeedStatus?: ActiveViolationFeedStatus | null;
@@ -124,28 +129,50 @@ interface ExistingViolationLookupRow {
 
 /**
  * Resolves exact 10-digit county PIN match (raw first, then zero-padded to 10 digits).
+ * When matched, returns the canonical 10-digit `parcelId` as `sourcePin` so `code_violations.sourcePin`
+ * stays consistent with `properties.parcelId` while `source_records.rawPayloadJson` preserves the raw PIN.
  */
 export function matchPropertyByPin(
   rawPin: string | undefined | null,
   propertyByPin: Map<string, { id: string; parcelId: string }>
 ): {
+  rawSourcePin: string;
+  canonicalPin: string;
   sourcePin: string;
   matchedProp: { id: string; parcelId: string } | undefined;
   matchStatus: 'MATCHED_EXACT_PIN' | 'UNMATCHED_COUNTY_PIN';
 } {
-  const sourcePin = (rawPin || '').trim();
-  let matchedProp = sourcePin ? propertyByPin.get(sourcePin) : undefined;
+  const rawSourcePin = (rawPin || '').trim();
+  const canonicalPin = canonicalizeCountyPin(rawSourcePin);
+  let matchedProp = rawSourcePin ? propertyByPin.get(rawSourcePin) : undefined;
   if (matchedProp) {
-    return { sourcePin, matchedProp, matchStatus: 'MATCHED_EXACT_PIN' };
+    return {
+      rawSourcePin,
+      canonicalPin,
+      sourcePin: matchedProp.parcelId,
+      matchedProp,
+      matchStatus: 'MATCHED_EXACT_PIN',
+    };
   }
-  if (sourcePin && /^\d{1,9}$/.test(sourcePin)) {
-    const padded = sourcePin.padStart(10, '0');
-    const candidate = propertyByPin.get(padded);
+  if (canonicalPin && canonicalPin !== rawSourcePin) {
+    const candidate = propertyByPin.get(canonicalPin);
     if (candidate) {
-      return { sourcePin, matchedProp: candidate, matchStatus: 'MATCHED_EXACT_PIN' };
+      return {
+        rawSourcePin,
+        canonicalPin,
+        sourcePin: candidate.parcelId,
+        matchedProp: candidate,
+        matchStatus: 'MATCHED_EXACT_PIN',
+      };
     }
   }
-  return { sourcePin, matchedProp: undefined, matchStatus: 'UNMATCHED_COUNTY_PIN' };
+  return {
+    rawSourcePin,
+    canonicalPin,
+    sourcePin: rawSourcePin,
+    matchedProp: undefined,
+    matchStatus: 'UNMATCHED_COUNTY_PIN',
+  };
 }
 
 /**
@@ -343,6 +370,8 @@ export async function runAccelaCollector(
     upstreamMaxCaseUpdatedAt: null,
     matchedCount: 0,
     unmatchedCount: 0,
+    pinConflictCount: 0,
+    pinTransitionPendingCount: 0,
     activeViolationsCount: 0,
     activeCitationsCount: 0,
     pendingInspectionsCount: 0,
@@ -659,7 +688,13 @@ export async function runAccelaCollector(
                 sourceName: true,
                 sourcePin: true,
                 propertyId: true,
+                property: {
+                  select: {
+                    parcelId: true,
+                  },
+                },
                 matchStatus: true,
+                accelaUrl: true,
                 enforcementStage: true,
                 severity: true,
                 activeFeedStatus: true,
@@ -694,6 +729,7 @@ export async function runAccelaCollector(
         sourcePin: string;
         matchedProp: { id: string; parcelId: string } | undefined;
         matchStatus: 'MATCHED_EXACT_PIN' | 'UNMATCHED_COUNTY_PIN';
+        pinDecision?: CodeViolationPinUpdateDecision;
         stage: ReturnType<typeof classifyEnforcementStage>;
         isVacant: boolean;
         hasDemoOrder: boolean;
@@ -712,15 +748,10 @@ export async function runAccelaCollector(
         const caseNumber = (raw.permitnum || '').trim();
         if (!caseNumber) continue;
 
-        const { sourcePin, matchedProp, matchStatus } = matchPropertyByPin(raw.pin, propertyByPin);
-        const isMatched = Boolean(matchedProp);
-        if (isMatched) {
-          result.matchedCount++;
-          batchMatched++;
-        } else {
-          result.unmatchedCount++;
-          batchUnmatched++;
-        }
+        const { rawSourcePin, canonicalPin, sourcePin, matchedProp, matchStatus } = matchPropertyByPin(
+          raw.pin,
+          propertyByPin
+        );
 
         const stage = classifyEnforcementStage(raw.statuscurrentmapped, raw.statuscurrent);
         const isVacant = String(raw.vacant || '').trim().toLowerCase() === 'yes';
@@ -747,6 +778,13 @@ export async function runAccelaCollector(
         const existing = existingByCase.get(caseNumber);
 
         if (!existing) {
+          if (matchedProp) {
+            result.matchedCount++;
+            batchMatched++;
+          } else {
+            result.unmatchedCount++;
+            batchUnmatched++;
+          }
           result.totalInserted++;
           result.sourceSnapshotsCreated++;
           batchInserted++;
@@ -767,6 +805,34 @@ export async function runAccelaCollector(
             needsNewSourceSnapshot: true,
           });
         } else {
+          const pinDecision = resolveCodeViolationPinUpdate(
+            {
+              propertyId: existing.propertyId,
+              sourcePin: existing.sourcePin,
+              matchStatus: existing.matchStatus,
+              linkedParcelId: existing.property?.parcelId ?? null,
+            },
+            {
+              rawSourcePin,
+              canonicalPin,
+              matchedProp,
+            }
+          );
+
+          if (pinDecision.quarantineKind === 'PIN_CONFLICT_REVIEW_REQUIRED') {
+            result.pinConflictCount++;
+          } else if (pinDecision.quarantineKind === 'PIN_TRANSITION_PENDING_VERIFICATION') {
+            result.pinTransitionPendingCount++;
+          }
+
+          if (pinDecision.isMatched) {
+            result.matchedCount++;
+            batchMatched++;
+          } else {
+            result.unmatchedCount++;
+            batchUnmatched++;
+          }
+
           const existingSameSourceRecord =
             existing.latestSourceRecord?.sourceName === sourceName
               ? existing.latestSourceRecord
@@ -800,10 +866,6 @@ export async function runAccelaCollector(
           const contentChanged =
             existingSameSourceHash !== null ? existingSameSourceHash !== contentHash : true;
 
-          const linkImproved = Boolean(
-            matchedProp &&
-              (existing.propertyId !== matchedProp.id || existing.matchStatus !== 'MATCHED_EXACT_PIN')
-          );
           const severityChanged = Boolean(existing.severity && existing.severity !== severity);
           const stageChanged = Boolean(existing.enforcementStage && existing.enforcementStage !== stage);
           const missingInitialObservation =
@@ -812,7 +874,7 @@ export async function runAccelaCollector(
           const needsNewSourceSnapshot = contentChanged || isHistoricalToActive;
           const needsRowUpdate =
             contentChanged ||
-            linkImproved ||
+            pinDecision.needsRowUpdate ||
             severityChanged ||
             stageChanged ||
             isHistoricalToActive ||
@@ -838,6 +900,7 @@ export async function runAccelaCollector(
               sourcePin,
               matchedProp,
               matchStatus,
+              pinDecision,
               stage,
               isVacant,
               hasDemoOrder,
@@ -898,6 +961,7 @@ export async function runAccelaCollector(
                 sourcePin,
                 matchedProp,
                 matchStatus,
+                pinDecision,
                 stage,
                 isVacant,
                 hasDemoOrder,
@@ -922,6 +986,19 @@ export async function runAccelaCollector(
               // Collision-verified immutable versioned SourceRecord snapshot
               let latestSourceRecordId: string | undefined;
               if (needsNewSourceSnapshot) {
+                const srPropertyId =
+                  action === 'UPDATE' && pinDecision
+                    ? pinDecision.sourceRecordPropertyId
+                    : matchedProp
+                    ? matchedProp.id
+                    : null;
+                const srMatchedStatus =
+                  action === 'UPDATE' && pinDecision
+                    ? pinDecision.sourceRecordMatchedStatus
+                    : matchedProp
+                    ? 'MATCHED'
+                    : 'UNMATCHED';
+
                 const sourceRecord = await (prisma as any).sourceRecord.upsert({
                   where: {
                     sourceName_sourceRecordId: {
@@ -932,10 +1009,10 @@ export async function runAccelaCollector(
                   create: {
                     sourceName,
                     sourceRecordId: versionedSourceRecordId,
-                    propertyId: matchedProp ? matchedProp.id : (existing?.propertyId ?? null),
+                    propertyId: srPropertyId,
                     rawPayloadJson: raw as any,
                     ingestionRunId: ingestionRunDbId,
-                    matchedStatus: matchedProp || existing?.propertyId ? 'MATCHED' : 'UNMATCHED',
+                    matchedStatus: srMatchedStatus,
                   },
                   update: {},
                 });
@@ -1015,15 +1092,14 @@ export async function runAccelaCollector(
                     severity,
                   },
                   update: {
-                    ...(matchedProp
-                      ? { propertyId: matchedProp.id, matchStatus: 'MATCHED_EXACT_PIN' }
-                      : {}),
+                    ...(pinDecision?.violationUpdate ?? {}),
                     ...(raw.objectid !== undefined ? { sourceObjectId: raw.objectid } : {}),
                     ...(raw.globalid ? { sourceGlobalId: String(raw.globalid) } : {}),
                     ...(raw.casetype ? { caseType: raw.casetype } : {}),
                     ...(raw.caserecordclassmapped
                       ? { caseRecordClassMapped: raw.caserecordclassmapped }
                       : {}),
+                    ...(raw.link && raw.link.trim() ? { accelaUrl: raw.link.trim() } : {}),
                     statusCurrent: raw.statuscurrent || 'Unknown',
                     statusCurrentMapped: raw.statuscurrentmapped || 'Unknown',
                     enforcementStage: stage,
@@ -1144,6 +1220,8 @@ export async function runAccelaCollector(
     console.log(`Source Snapshots Created: ${result.sourceSnapshotsCreated}`);
     console.log(`Matched to Properties:    ${result.matchedCount}`);
     console.log(`Unmatched County Cases:   ${result.unmatchedCount}`);
+    console.log(`PIN Conflicts (Quar.):    ${result.pinConflictCount}`);
+    console.log(`PIN Transitions (Quar.):  ${result.pinTransitionPendingCount}`);
     console.log(`Active Violations:        ${result.activeViolationsCount}`);
     if (source === 'active') {
       console.log(`Publisher Layer Edit At:  ${result.upstreamLayerLastEditAt ?? 'Unavailable'}`);

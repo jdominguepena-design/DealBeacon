@@ -23,13 +23,13 @@ export function TaxLiensCard({
       <div id="tax-records">
         <ExpandableNotice
           title="Assessments & Delinquent Tax-Sale Snapshots"
-          summary="0 observed listings in imported annual tax-sale roll · Verify current assessments & taxes with Douglas County"
+          summary="0 observed listings in imported annual tax-sale snapshots · Verify current taxes with Douglas County Treasurer"
           icon={<Landmark className="w-4 h-4 text-brand-navy" aria-hidden="true" />}
           defaultOpen={false}
         >
           <p>
             <strong className="text-slate-900">No matching record in imported annual tax-sale snapshot:</strong>{' '}
-            This parcel does not appear in DealBeacon&apos;s currently imported Douglas County Treasurer annual delinquent tax-sale snapshot lists. Absence from this snapshot does <strong>not</strong> certify that all general property taxes, special assessments, or municipal fees are current.
+            This parcel does not appear in DealBeacon&apos;s currently imported Douglas County Treasurer annual delinquent tax-sale snapshot rolls (primarily 2024 roll records). Absence from this imported snapshot does <strong>not</strong> certify that all general property taxes, special assessments, or municipal fees are current.
           </p>
           <p>
             Full historical tax assessment ledgers and real-time payment balances are maintained directly by Douglas County:
@@ -104,7 +104,7 @@ export function TaxLiensCard({
             <span>ANNUAL TAX-SALE SNAPSHOT OBSERVATION — NOT ACTIVE FORECLOSURE</span>
           </div>
           <p className="text-slate-700 text-[11px] leading-relaxed">
-            Records represent appearances in the Douglas County Treasurer annual delinquent tax-sale listing. A snapshot observation indicates that a tax-sale certificate was offered or issued for the specified tax year. It does not imply active judicial foreclosure, sheriff sale, deed forfeiture, or verified current unpaid balance.
+            Records represent appearances in the Douglas County Treasurer annual delinquent tax-sale listing. A snapshot observation indicates that a tax-sale certificate was offered or issued for the specified <strong>Tax-Sale Roll Year</strong>. It does not prove a current unpaid balance, active judicial foreclosure, sheriff sale, or deed forfeiture. The <strong>Retrieved by DealBeacon</strong> date reflects when DealBeacon imported the County snapshot, not the date of a tax sale or current payment status.
           </p>
         </div>
 
@@ -113,10 +113,10 @@ export function TaxLiensCard({
           <table className="w-full text-xs text-left border-collapse">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-[11px] font-semibold uppercase tracking-wider">
-                <th scope="col" className="py-2.5 px-3.5">Tax Year</th>
+                <th scope="col" className="py-2.5 px-3.5">Tax-Sale Roll Year (Publisher)</th>
                 <th scope="col" className="py-2.5 px-3.5">Certificate Amount</th>
                 <th scope="col" className="py-2.5 px-3.5">Snapshot Status</th>
-                <th scope="col" className="py-2.5 px-3.5">Observation Window</th>
+                <th scope="col" className="py-2.5 px-3.5">Retrieved by DealBeacon</th>
                 <th scope="col" className="py-2.5 px-3.5">Source Match</th>
               </tr>
             </thead>
@@ -212,7 +212,7 @@ export function TaxLiensCard({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-mono font-semibold text-slate-900">
-                    Tax Year {lien.taxYear || 'Unspecified'}
+                    Tax-Sale Roll Year: {lien.taxYear || 'Unspecified'}
                   </span>
                   <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-300">
                     {lien.observationStatus}
@@ -225,9 +225,9 @@ export function TaxLiensCard({
                       : 'Amount Unlisted')}
                 </div>
                 <div className="text-[11px] text-slate-600 tabular-nums">
-                  Observed: {firstObserved}
+                  Retrieved by DealBeacon: {firstObserved}
                   {lastObserved && lastObserved !== firstObserved
-                    ? ` to ${lastObserved}`
+                    ? ` (re-checked ${lastObserved})`
                     : ''}
                 </div>
                 <div className="text-[10px] font-mono text-slate-500 break-all">

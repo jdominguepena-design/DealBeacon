@@ -23,7 +23,9 @@ import type {
 } from '../ingestion/nebraskamap-parcels/types';
 import {
   OFFICIALLY_CLOSED_STAGES,
+  QUARANTINED_CODE_VIOLATION_MATCH_STATUSES,
   PropertyCodeEnforcementSummary,
+  filterNonQuarantinedCodeViolations,
   summarizePropertyCodeEnforcement,
 } from '../code-enforcement/freshness';
 import {
@@ -214,6 +216,10 @@ export interface RealPropertySummaryDTO {
   assessorUrl: string | null;
   treasurerUrl: string | null;
   hasTaxSaleRecord: boolean;
+  /** Distinct observed tax-sale roll years sorted descending (e.g. ['2024']); empty if unavailable */
+  taxSaleYears?: string[];
+  /** Latest DealBeacon retrieval date across matched tax-sale rows (distinct from tax-sale roll year) */
+  latestTaxSaleObservedAt?: string | null;
   hasPropertyConditionComplaint: boolean;
   codeEnforcementSummary: PropertyCodeEnforcementSummary;
   assessmentSummary: PropertyAssessmentSummaryDTO | null;
@@ -325,11 +331,86 @@ export function sanitizePagination(pagination?: PaginationParams): { page: numbe
 }
 
 const CLOSED_STAGES_ARRAY = Array.from(OFFICIALLY_CLOSED_STAGES);
+const QUARANTINED_MATCH_STATUSES_ARRAY = Array.from(
+  QUARANTINED_CODE_VIOLATION_MATCH_STATUSES
+);
+
+/**
+ * Extracts matched tax-sale roll years (descending, deduplicated) and latest DealBeacon
+ * retrieval timestamp without fabricating missing years.
+ */
+export function extractObservedTaxSaleSummary(
+  records?: Array<{
+    matchStatus?: string | null;
+    taxYear?: string | null;
+    lastObservedAt?: Date | string | null;
+  }> | null
+): {
+  hasTaxSaleRecord: boolean;
+  taxSaleYears: string[];
+  latestTaxSaleObservedAt: string | null;
+} {
+  if (!records || records.length === 0) {
+    return {
+      hasTaxSaleRecord: false,
+      taxSaleYears: [],
+      latestTaxSaleObservedAt: null,
+    };
+  }
+
+  const matched = records.filter(
+    (t) => t.matchStatus === 'MATCHED_TO_CANONICAL_PROPERTY'
+  );
+  if (matched.length === 0) {
+    return {
+      hasTaxSaleRecord: false,
+      taxSaleYears: [],
+      latestTaxSaleObservedAt: null,
+    };
+  }
+
+  const yearSet = new Set<string>();
+  let latestObservedMs: number | null = null;
+
+  for (const row of matched) {
+    const cleanYear = typeof row.taxYear === 'string' ? row.taxYear.trim() : '';
+    if (cleanYear) {
+      yearSet.add(cleanYear);
+    }
+    if (row.lastObservedAt) {
+      const dt =
+        row.lastObservedAt instanceof Date
+          ? row.lastObservedAt
+          : new Date(row.lastObservedAt);
+      const ms = dt.getTime();
+      if (!Number.isNaN(ms) && (latestObservedMs === null || ms > latestObservedMs)) {
+        latestObservedMs = ms;
+      }
+    }
+  }
+
+  const taxSaleYears = Array.from(yearSet).sort((a, b) => {
+    const numA = Number(a);
+    const numB = Number(b);
+    if (Number.isFinite(numA) && Number.isFinite(numB) && numA !== numB) {
+      return numB - numA;
+    }
+    return b.localeCompare(a);
+  });
+
+  return {
+    hasTaxSaleRecord: true,
+    taxSaleYears,
+    latestTaxSaleObservedAt:
+      latestObservedMs !== null ? new Date(latestObservedMs).toISOString() : null,
+  };
+}
 
 /**
  * Builds provenance-aware Prisma WHERE conditions for code-enforcement filters.
- * Strictly separates latest-active-feed cases from historical-only 2024 baseline records
- * and ensures vacancy/demolition filters never match historical-only flags.
+ * Strictly separates latest-active-feed cases from historical-only 2024 baseline records,
+ * ensures vacancy/demolition filters never match historical-only flags, and excludes
+ * quarantined PIN-conflict / unverified PIN-transition records from all filters.
  */
 export function buildCodeEnforcementPrismaConditions(
   filters?: Pick<
@@ -343,11 +424,13 @@ export function buildCodeEnforcementPrismaConditions(
 ): Prisma.PropertyWhereInput[] {
   if (!filters) return [];
   const conditions: Prisma.PropertyWhereInput[] = [];
+  const nonQuarantined = { matchStatus: { notIn: QUARANTINED_MATCH_STATUSES_ARRAY } };
 
   if (filters.codeEnforcementFilter === 'LATEST_ACTIVE_FEED') {
     conditions.push({
       codeViolations: {
         some: {
+          ...nonQuarantined,
           activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
           enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
         },
@@ -357,6 +440,7 @@ export function buildCodeEnforcementPrismaConditions(
     conditions.push({
       codeViolations: {
         some: {
+          ...nonQuarantined,
           activeFeedStatus: 'ABSENT_FROM_LATEST_ACTIVE',
           enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
         },
@@ -366,6 +450,7 @@ export function buildCodeEnforcementPrismaConditions(
     conditions.push({
       codeViolations: {
         some: {
+          ...nonQuarantined,
           activeFeedStatus: 'HISTORICAL_BASELINE_ONLY',
         },
       },
@@ -373,6 +458,7 @@ export function buildCodeEnforcementPrismaConditions(
     conditions.push({
       codeViolations: {
         none: {
+          ...nonQuarantined,
           activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
           enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
         },
@@ -381,7 +467,9 @@ export function buildCodeEnforcementPrismaConditions(
   } else if (filters.codeEnforcementFilter === 'ANY_CODE_CASE') {
     conditions.push({
       codeViolations: {
-        some: {},
+        some: {
+          ...nonQuarantined,
+        },
       },
     });
   }
@@ -390,6 +478,7 @@ export function buildCodeEnforcementPrismaConditions(
     conditions.push({
       codeViolations: {
         some: {
+          ...nonQuarantined,
           activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
           isVacant: true,
           enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
@@ -400,6 +489,7 @@ export function buildCodeEnforcementPrismaConditions(
     conditions.push({
       codeViolations: {
         none: {
+          ...nonQuarantined,
           activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
           isVacant: true,
           enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
@@ -412,6 +502,7 @@ export function buildCodeEnforcementPrismaConditions(
     conditions.push({
       codeViolations: {
         some: {
+          ...nonQuarantined,
           activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
           hasDemoOrder: true,
           enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
@@ -422,6 +513,7 @@ export function buildCodeEnforcementPrismaConditions(
     conditions.push({
       codeViolations: {
         none: {
+          ...nonQuarantined,
           activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
           hasDemoOrder: true,
           enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
@@ -434,6 +526,7 @@ export function buildCodeEnforcementPrismaConditions(
     conditions.push({
       codeViolations: {
         some: {
+          ...nonQuarantined,
           activeFeedStatus: 'HISTORICAL_BASELINE_ONLY',
           isVacant: true,
         },
@@ -442,6 +535,7 @@ export function buildCodeEnforcementPrismaConditions(
     conditions.push({
       codeViolations: {
         none: {
+          ...nonQuarantined,
           activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
           isVacant: true,
           enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
@@ -454,6 +548,7 @@ export function buildCodeEnforcementPrismaConditions(
     conditions.push({
       codeViolations: {
         some: {
+          ...nonQuarantined,
           activeFeedStatus: 'HISTORICAL_BASELINE_ONLY',
           hasDemoOrder: true,
         },
@@ -462,6 +557,7 @@ export function buildCodeEnforcementPrismaConditions(
     conditions.push({
       codeViolations: {
         none: {
+          ...nonQuarantined,
           activeFeedStatus: 'PRESENT_IN_ACTIVE_FEED',
           hasDemoOrder: true,
           enforcementStage: { notIn: CLOSED_STAGES_ARRAY },
@@ -814,13 +910,8 @@ function mapToSummaryDTO(
     primaryOwner?.corporateStatus
   );
 
-  const hasTaxSaleRecord = Boolean(
-    record.taxLienRecords &&
-    record.taxLienRecords.length > 0 &&
-    record.taxLienRecords.some(
-      (t: any) => t.matchStatus === 'MATCHED_TO_CANONICAL_PROPERTY'
-    )
-  );
+  const { hasTaxSaleRecord, taxSaleYears, latestTaxSaleObservedAt } =
+    extractObservedTaxSaleSummary(record.taxLienRecords);
 
   const hasPropertyConditionComplaint = Boolean(
     record.hotlineReports &&
@@ -861,6 +952,8 @@ function mapToSummaryDTO(
     assessorUrl: record.assessorUrl ?? null,
     treasurerUrl: record.treasurerUrl ?? null,
     hasTaxSaleRecord,
+    taxSaleYears,
+    latestTaxSaleObservedAt,
     hasPropertyConditionComplaint,
     codeEnforcementSummary,
     assessmentSummary,
@@ -900,6 +993,7 @@ export async function countEligibleProperties(
 const CODE_VIOLATION_SUMMARY_SELECT = {
   caseNumber: true,
   sourceName: true,
+  matchStatus: true,
   enforcementStage: true,
   statusCurrent: true,
   statusCurrentMapped: true,
@@ -936,9 +1030,15 @@ function buildPropertySummarySelect() {
     treasurerUrl: true,
     taxLienRecords: {
       where: { matchStatus: 'MATCHED_TO_CANONICAL_PROPERTY' },
-      take: 1,
+      orderBy: [
+        { taxYear: 'desc' },
+        { lastObservedAt: 'desc' },
+      ] as Prisma.TaxLienRecordOrderByWithRelationInput[],
+      take: 5,
       select: {
         matchStatus: true,
+        taxYear: true,
+        lastObservedAt: true,
       },
     },
     hotlineReports: {
@@ -953,6 +1053,9 @@ function buildPropertySummarySelect() {
       },
     },
     codeViolations: {
+      where: {
+        matchStatus: { notIn: QUARANTINED_MATCH_STATUSES_ARRAY },
+      },
       select: CODE_VIOLATION_SUMMARY_SELECT,
     },
     ownershipRecords: {
@@ -1284,62 +1387,63 @@ export function buildSnapshotSortSqlQueries(
 
     // Provenance-aware Code Enforcement predicates (exact parity with buildCodeEnforcementPrismaConditions)
     const closedStagesSql = Prisma.join(CLOSED_STAGES_ARRAY);
+    const quarantinedMatchStatusesSql = Prisma.join(QUARANTINED_MATCH_STATUSES_ARRAY);
     if (filters.codeEnforcementFilter === 'LATEST_ACTIVE_FEED') {
       whereClauses.push(
-        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."matchStatus" NOT IN (${quarantinedMatchStatusesSql}) AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
       );
     } else if (filters.codeEnforcementFilter === 'ABSENT_FROM_ACTIVE_FEED') {
       whereClauses.push(
-        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'ABSENT_FROM_LATEST_ACTIVE' AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."matchStatus" NOT IN (${quarantinedMatchStatusesSql}) AND cv."activeFeedStatus" = 'ABSENT_FROM_LATEST_ACTIVE' AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
       );
     } else if (filters.codeEnforcementFilter === 'HISTORICAL_ONLY') {
       whereClauses.push(
-        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'HISTORICAL_BASELINE_ONLY')`
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."matchStatus" NOT IN (${quarantinedMatchStatusesSql}) AND cv."activeFeedStatus" = 'HISTORICAL_BASELINE_ONLY')`
       );
       whereClauses.push(
-        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."matchStatus" NOT IN (${quarantinedMatchStatusesSql}) AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
       );
     } else if (filters.codeEnforcementFilter === 'ANY_CODE_CASE') {
       whereClauses.push(
-        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id")`
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."matchStatus" NOT IN (${quarantinedMatchStatusesSql}))`
       );
     }
 
     if (filters.hasLatestActiveFeedVacancy === true) {
       whereClauses.push(
-        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."isVacant" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."matchStatus" NOT IN (${quarantinedMatchStatusesSql}) AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."isVacant" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
       );
     } else if (filters.hasLatestActiveFeedVacancy === false) {
       whereClauses.push(
-        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."isVacant" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."matchStatus" NOT IN (${quarantinedMatchStatusesSql}) AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."isVacant" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
       );
     }
 
     if (filters.hasLatestActiveFeedDemoOrder === true) {
       whereClauses.push(
-        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."hasDemoOrder" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."matchStatus" NOT IN (${quarantinedMatchStatusesSql}) AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."hasDemoOrder" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
       );
     } else if (filters.hasLatestActiveFeedDemoOrder === false) {
       whereClauses.push(
-        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."hasDemoOrder" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."matchStatus" NOT IN (${quarantinedMatchStatusesSql}) AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."hasDemoOrder" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
       );
     }
 
     if (filters.hasHistoricalOnlyVacancy === true) {
       whereClauses.push(
-        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'HISTORICAL_BASELINE_ONLY' AND cv."isVacant" = true)`
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."matchStatus" NOT IN (${quarantinedMatchStatusesSql}) AND cv."activeFeedStatus" = 'HISTORICAL_BASELINE_ONLY' AND cv."isVacant" = true)`
       );
       whereClauses.push(
-        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."isVacant" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."matchStatus" NOT IN (${quarantinedMatchStatusesSql}) AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."isVacant" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
       );
     }
 
     if (filters.hasHistoricalOnlyDemoOrder === true) {
       whereClauses.push(
-        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'HISTORICAL_BASELINE_ONLY' AND cv."hasDemoOrder" = true)`
+        Prisma.sql`EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."matchStatus" NOT IN (${quarantinedMatchStatusesSql}) AND cv."activeFeedStatus" = 'HISTORICAL_BASELINE_ONLY' AND cv."hasDemoOrder" = true)`
       );
       whereClauses.push(
-        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."hasDemoOrder" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
+        Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."matchStatus" NOT IN (${quarantinedMatchStatusesSql}) AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."hasDemoOrder" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
       );
     }
   }
@@ -1775,8 +1879,9 @@ export function mapTaxLiens(records?: any[] | null): PropertyTaxLienDTO[] {
  * Maps database CodeViolation records into safe, read-only DTOs.
  */
 export function mapCodeViolations(records?: any[] | null): CodeViolationDTO[] {
-  if (!records || records.length === 0) return [];
-  return records.map((v) => {
+  const safeRecords = filterNonQuarantinedCodeViolations(records);
+  if (safeRecords.length === 0) return [];
+  return safeRecords.map((v) => {
     const isMunicipalAccelaSource =
       v.sourceName === 'OMAHA_ACCELA_CODE_ENFORCEMENT' ||
       v.sourceName === 'OMAHA_CODE_VIOLATIONS_ACTIVE';
@@ -2095,6 +2200,9 @@ export async function getEligiblePropertyById(
           orderBy: { taxYear: 'desc' },
         },
         codeViolations: {
+          where: {
+            matchStatus: { notIn: QUARANTINED_MATCH_STATUSES_ARRAY },
+          },
           select: {
             id: true,
             propertyId: true,
@@ -2330,6 +2438,9 @@ export async function getEligiblePropertyByPin(
           orderBy: { taxYear: 'desc' },
         },
         codeViolations: {
+          where: {
+            matchStatus: { notIn: QUARANTINED_MATCH_STATUSES_ARRAY },
+          },
           select: {
             id: true,
             propertyId: true,

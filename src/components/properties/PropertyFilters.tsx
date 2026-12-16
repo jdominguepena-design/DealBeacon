@@ -108,80 +108,97 @@ function FilterFields({
   const [maxYear, setMaxYear] = useState(values.maxYearBuilt ?? '');
   const [minAssessed, setMinAssessed] = useState(values.minAssessedValue ?? '');
   const [maxAssessed, setMaxAssessed] = useState(values.maxAssessedValue ?? '');
+  const focusedFieldRef = useRef<string | null>(null);
+  const yearDraftRef = useRef({ min: values.minYearBuilt ?? '', max: values.maxYearBuilt ?? '' });
+  const assessedDraftRef = useRef({
+    min: values.minAssessedValue ?? '',
+    max: values.maxAssessedValue ?? '',
+  });
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   const yearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const assessedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    setMinYear(values.minYearBuilt ?? '');
+    if (focusedFieldRef.current !== 'minYearBuilt') {
+      const next = values.minYearBuilt ?? '';
+      setMinYear(next);
+      yearDraftRef.current.min = next;
+    }
   }, [values.minYearBuilt]);
 
   useEffect(() => {
-    setMaxYear(values.maxYearBuilt ?? '');
+    if (focusedFieldRef.current !== 'maxYearBuilt') {
+      const next = values.maxYearBuilt ?? '';
+      setMaxYear(next);
+      yearDraftRef.current.max = next;
+    }
   }, [values.maxYearBuilt]);
 
   useEffect(() => {
-    setMinAssessed(values.minAssessedValue ?? '');
+    if (focusedFieldRef.current !== 'minAssessedValue') {
+      const next = values.minAssessedValue ?? '';
+      setMinAssessed(next);
+      assessedDraftRef.current.min = next;
+    }
   }, [values.minAssessedValue]);
 
   useEffect(() => {
-    setMaxAssessed(values.maxAssessedValue ?? '');
+    if (focusedFieldRef.current !== 'maxAssessedValue') {
+      const next = values.maxAssessedValue ?? '';
+      setMaxAssessed(next);
+      assessedDraftRef.current.max = next;
+    }
   }, [values.maxAssessedValue]);
 
   useEffect(() => {
-    if (!debounceYears) return;
-    const normMin = minYear.trim() || null;
-    const normMax = maxYear.trim() || null;
-    const currMin = values.minYearBuilt?.trim() || null;
-    const currMax = values.maxYearBuilt?.trim() || null;
-    if (normMin === currMin && normMax === currMax) return;
-
-    if (yearTimerRef.current) clearTimeout(yearTimerRef.current);
-    yearTimerRef.current = setTimeout(() => {
-      onChange({ minYearBuilt: normMin, maxYearBuilt: normMax });
-    }, SEARCH_DEBOUNCE_MS);
-
     return () => {
       if (yearTimerRef.current) clearTimeout(yearTimerRef.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [minYear, maxYear, debounceYears]);
-
-  useEffect(() => {
-    if (!debounceYears) return;
-    const normMin = minAssessed.trim() || null;
-    const normMax = maxAssessed.trim() || null;
-    const currMin = values.minAssessedValue?.trim() || null;
-    const currMax = values.maxAssessedValue?.trim() || null;
-    if (normMin === currMin && normMax === currMax) return;
-
-    if (assessedTimerRef.current) clearTimeout(assessedTimerRef.current);
-    assessedTimerRef.current = setTimeout(() => {
-      onChange({ minAssessedValue: normMin, maxAssessedValue: normMax });
-    }, SEARCH_DEBOUNCE_MS);
-
-    return () => {
       if (assessedTimerRef.current) clearTimeout(assessedTimerRef.current);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [minAssessed, maxAssessed, debounceYears]);
+  }, []);
 
   const handleYearChange = (field: 'minYearBuilt' | 'maxYearBuilt', val: string) => {
-    if (field === 'minYearBuilt') setMinYear(val);
-    else setMaxYear(val);
-    if (!debounceYears) {
-      onChange({ [field]: val.trim() ? val.trim() : null });
+    if (field === 'minYearBuilt') {
+      setMinYear(val);
+      yearDraftRef.current.min = val;
+    } else {
+      setMaxYear(val);
+      yearDraftRef.current.max = val;
     }
+    if (!debounceYears) {
+      onChangeRef.current({ [field]: val.trim() ? val.trim() : null });
+      return;
+    }
+    if (yearTimerRef.current) clearTimeout(yearTimerRef.current);
+    yearTimerRef.current = setTimeout(() => {
+      const normMin = yearDraftRef.current.min.trim() || null;
+      const normMax = yearDraftRef.current.max.trim() || null;
+      onChangeRef.current({ minYearBuilt: normMin, maxYearBuilt: normMax });
+    }, SEARCH_DEBOUNCE_MS);
   };
 
   const handleAssessedChange = (
     field: 'minAssessedValue' | 'maxAssessedValue',
     val: string
   ) => {
-    if (field === 'minAssessedValue') setMinAssessed(val);
-    else setMaxAssessed(val);
-    if (!debounceYears) {
-      onChange({ [field]: val.trim() ? val.trim() : null });
+    if (field === 'minAssessedValue') {
+      setMinAssessed(val);
+      assessedDraftRef.current.min = val;
+    } else {
+      setMaxAssessed(val);
+      assessedDraftRef.current.max = val;
     }
+    if (!debounceYears) {
+      onChangeRef.current({ [field]: val.trim() ? val.trim() : null });
+      return;
+    }
+    if (assessedTimerRef.current) clearTimeout(assessedTimerRef.current);
+    assessedTimerRef.current = setTimeout(() => {
+      const normMin = assessedDraftRef.current.min.trim() || null;
+      const normMax = assessedDraftRef.current.max.trim() || null;
+      onChangeRef.current({ minAssessedValue: normMin, maxAssessedValue: normMax });
+    }, SEARCH_DEBOUNCE_MS);
   };
 
   const codeFilter = values.codeEnforcementFilter || '';
@@ -261,6 +278,14 @@ function FilterFields({
               placeholder="Min $"
               aria-label="Minimum total assessed value in dollars"
               value={minAssessed}
+              onFocus={() => {
+                focusedFieldRef.current = 'minAssessedValue';
+              }}
+              onBlur={() => {
+                if (focusedFieldRef.current === 'minAssessedValue') {
+                  focusedFieldRef.current = null;
+                }
+              }}
               onChange={(e) => handleAssessedChange('minAssessedValue', e.target.value)}
               className="w-full h-9 bg-white border border-slate-300 rounded-lg px-2.5 text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
             />
@@ -273,6 +298,14 @@ function FilterFields({
               placeholder="Max $"
               aria-label="Maximum total assessed value in dollars"
               value={maxAssessed}
+              onFocus={() => {
+                focusedFieldRef.current = 'maxAssessedValue';
+              }}
+              onBlur={() => {
+                if (focusedFieldRef.current === 'maxAssessedValue') {
+                  focusedFieldRef.current = null;
+                }
+              }}
               onChange={(e) => handleAssessedChange('maxAssessedValue', e.target.value)}
               className="w-full h-9 bg-white border border-slate-300 rounded-lg px-2.5 text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
             />
@@ -467,6 +500,14 @@ function FilterFields({
               placeholder="Min yr"
               aria-label="Minimum year built"
               value={minYear}
+              onFocus={() => {
+                focusedFieldRef.current = 'minYearBuilt';
+              }}
+              onBlur={() => {
+                if (focusedFieldRef.current === 'minYearBuilt') {
+                  focusedFieldRef.current = null;
+                }
+              }}
               onChange={(e) => handleYearChange('minYearBuilt', e.target.value)}
               className="w-full h-9 bg-white border border-slate-300 rounded-lg px-2.5 text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
             />
@@ -477,6 +518,14 @@ function FilterFields({
               placeholder="Max yr"
               aria-label="Maximum year built"
               value={maxYear}
+              onFocus={() => {
+                focusedFieldRef.current = 'maxYearBuilt';
+              }}
+              onBlur={() => {
+                if (focusedFieldRef.current === 'maxYearBuilt') {
+                  focusedFieldRef.current = null;
+                }
+              }}
               onChange={(e) => handleYearChange('maxYearBuilt', e.target.value)}
               className="w-full h-9 bg-white border border-slate-300 rounded-lg px-2.5 text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
             />
@@ -732,7 +781,7 @@ function FilterFields({
               <span>Tax-Sale Snapshot</span>
             </span>
             <span className="block text-[11px] text-slate-500 mt-0.5 leading-snug">
-              Annual Treasurer roll listing; not active foreclosure
+              Annual Treasurer roll (year shown on badge); not current delinquency or foreclosure
             </span>
           </span>
         </label>
@@ -769,34 +818,56 @@ function FilterFields({
 export function PropertyFilters({ currentFilters }: PropertyFiltersProps) {
   const router = useRouter();
   const [searchInput, setSearchInput] = useState(currentFilters.query ?? '');
+  const isSearchFocusedRef = useRef(false);
+  const pendingQueriesRef = useRef<Set<string>>(new Set());
+  const latestFiltersRef = useRef(currentFilters);
+  latestFiltersRef.current = currentFilters;
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    setSearchInput(currentFilters.query ?? '');
+    const incoming = currentFilters.query ?? '';
+    // Ignore echoes of our own in-flight debounced/submitted queries so slow server
+    // round-trips never clobber spaces or letters typed since the request started.
+    if (pendingQueriesRef.current.has(incoming)) {
+      pendingQueriesRef.current.delete(incoming);
+      return;
+    }
+    if (isSearchFocusedRef.current) {
+      return;
+    }
+    setSearchInput(incoming);
   }, [currentFilters.query]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    };
+  }, []);
 
   const applyUpdates = (
     updates: Partial<Record<keyof DiscoveryFilterParams, string | null>>
   ) => {
-    router.push(buildDiscoveryUrl(currentFilters, updates));
+    router.push(buildDiscoveryUrl(latestFiltersRef.current, updates));
   };
 
-  // Debounced search update (380ms) to avoid per-keystroke DB queries
-  useEffect(() => {
-    const normalizedInput = normalizeSearchQuery(searchInput);
-    const normalizedCurrent = normalizeSearchQuery(currentFilters.query);
+  const commitQuery = (rawValue: string) => {
+    const normalizedInput = normalizeSearchQuery(rawValue);
+    const normalizedCurrent = normalizeSearchQuery(latestFiltersRef.current.query);
     if (normalizedInput === normalizedCurrent) return;
+    pendingQueriesRef.current.add(normalizedInput ?? '');
+    applyUpdates({ query: normalizedInput });
+  };
 
+  // Schedule debounced search strictly from user onChange so CSS-hidden desktop/mobile
+  // siblings never race each other and trailing spaces remain intact while typing.
+  const handleSearchInputChange = (nextValue: string) => {
+    setSearchInput(nextValue);
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = setTimeout(() => {
-      applyUpdates({ query: normalizedInput });
+      debounceTimerRef.current = null;
+      commitQuery(nextValue);
     }, SEARCH_DEBOUNCE_MS);
-
-    return () => {
-      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchInput, currentFilters.query]);
+  };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -804,7 +875,7 @@ export function PropertyFilters({ currentFilters }: PropertyFiltersProps) {
       clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
-    applyUpdates({ query: normalizeSearchQuery(searchInput) });
+    commitQuery(searchInput);
   };
 
   const handleReset = () => {
@@ -812,6 +883,7 @@ export function PropertyFilters({ currentFilters }: PropertyFiltersProps) {
       clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
+    pendingQueriesRef.current.clear();
     setSearchInput('');
     router.push('/properties');
   };
@@ -873,7 +945,13 @@ export function PropertyFilters({ currentFilters }: PropertyFiltersProps) {
                 type="search"
                 placeholder="Address, PIN, or owner..."
                 value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
+                onFocus={() => {
+                  isSearchFocusedRef.current = true;
+                }}
+                onBlur={() => {
+                  isSearchFocusedRef.current = false;
+                }}
+                onChange={(e) => handleSearchInputChange(e.target.value)}
                 className="w-full h-9 bg-white border border-slate-300 rounded-lg pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
               />
             </div>
@@ -922,13 +1000,33 @@ export function MobileDiscoveryToolbar({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [draft, setDraft] = useState<DiscoveryFilterParams>(currentFilters);
 
+  const isSearchFocusedRef = useRef(false);
+  const pendingQueriesRef = useRef<Set<string>>(new Set());
+  const latestFiltersRef = useRef(currentFilters);
+  latestFiltersRef.current = currentFilters;
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const triggerBtnRef = useRef<HTMLButtonElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    setSearchInput(currentFilters.query ?? '');
+    const incoming = currentFilters.query ?? '';
+    // Ignore echoes of our own in-flight debounced/submitted queries so slow server
+    // round-trips never erase spaces or characters typed mid-query.
+    if (pendingQueriesRef.current.has(incoming)) {
+      pendingQueriesRef.current.delete(incoming);
+      return;
+    }
+    if (isSearchFocusedRef.current) {
+      return;
+    }
+    setSearchInput(incoming);
   }, [currentFilters.query]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    };
+  }, []);
 
   // Sync draft state whenever drawer opens
   useEffect(() => {
@@ -937,22 +1035,26 @@ export function MobileDiscoveryToolbar({
     }
   }, [drawerOpen, currentFilters]);
 
-  // Debounced mobile search (always accessible without opening drawer)
-  useEffect(() => {
-    const normalizedInput = normalizeSearchQuery(searchInput);
-    const normalizedCurrent = normalizeSearchQuery(currentFilters.query);
+  const commitQuery = (rawValue: string) => {
+    const normalizedInput = normalizeSearchQuery(rawValue);
+    const normalizedCurrent = normalizeSearchQuery(latestFiltersRef.current.query);
     if (normalizedInput === normalizedCurrent) return;
+    pendingQueriesRef.current.add(normalizedInput ?? '');
+    router.push(
+      buildDiscoveryUrl(latestFiltersRef.current, { query: normalizedInput })
+    );
+  };
 
+  // Schedule debounced mobile search strictly from user onChange so desktop/mobile
+  // siblings never race each other and spaces remain intact while typing.
+  const handleSearchInputChange = (nextValue: string) => {
+    setSearchInput(nextValue);
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = setTimeout(() => {
-      router.push(buildDiscoveryUrl(currentFilters, { query: normalizedInput }));
+      debounceTimerRef.current = null;
+      commitQuery(nextValue);
     }, SEARCH_DEBOUNCE_MS);
-
-    return () => {
-      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchInput, currentFilters.query]);
+  };
 
   // Accessible focus management, ESC close, and body scroll lock for mobile drawer
   useEffect(() => {
@@ -980,11 +1082,7 @@ export function MobileDiscoveryToolbar({
       clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
-    router.push(
-      buildDiscoveryUrl(currentFilters, {
-        query: normalizeSearchQuery(searchInput),
-      })
-    );
+    commitQuery(searchInput);
   };
 
   const handleClose = () => {
@@ -1010,6 +1108,7 @@ export function MobileDiscoveryToolbar({
       clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
+    pendingQueriesRef.current.clear();
     setSearchInput('');
     setDraft({});
     setDrawerOpen(false);
@@ -1040,7 +1139,13 @@ export function MobileDiscoveryToolbar({
             placeholder="Address, PIN, owner"
             aria-label="Search Omaha address, Douglas County PIN, or owner name"
             value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
+            onFocus={() => {
+              isSearchFocusedRef.current = true;
+            }}
+            onBlur={() => {
+              isSearchFocusedRef.current = false;
+            }}
+            onChange={(e) => handleSearchInputChange(e.target.value)}
             className="w-full h-11 bg-white border border-slate-300 rounded-lg pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
           />
         </div>

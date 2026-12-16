@@ -2,10 +2,15 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Info, X, ShieldCheck, Clock, FileQuestion, Landmark } from 'lucide-react';
+import {
+  ACTIVE_FEED_PUBLISHER_STALE_DAYS,
+  type DirectoryCodeFreshnessContext,
+} from '@/lib/code-enforcement/freshness';
 
 interface DataNoticePopoverProps {
   label?: string;
   align?: 'left' | 'right';
+  activeCodeFreshness?: DirectoryCodeFreshnessContext | null;
 }
 
 /**
@@ -16,6 +21,7 @@ interface DataNoticePopoverProps {
 export function DataNoticePopover({
   label = 'Data & Source Notice',
   align = 'right',
+  activeCodeFreshness = null,
 }: DataNoticePopoverProps) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -105,8 +111,26 @@ export function DataNoticePopover({
             <li className="flex items-start gap-2">
               <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
               <span>
-                <strong className="text-slate-900">Official Code Enforcement Freshness:</strong>{' '}
-                Cases in Omaha&apos;s latest imported active feed snapshot are separated from static 2024 historical records. Snapshot membership does not guarantee a case remains active today — always verify current status with the City of Omaha Permits Portal.
+                <strong className="text-slate-900">Publisher Update vs. DealBeacon Retrieval Dates:</strong>{' '}
+                DealBeacon tracks municipal publisher update/roll dates separately from DealBeacon retrieval dates.
+                {activeCodeFreshness?.publisherDateFormatted && (
+                  <>
+                    {' '}
+                    City active code feed last edited{' '}
+                    <strong className="text-slate-900">
+                      {activeCodeFreshness.publisherDateFormatted}
+                    </strong>
+                    {activeCodeFreshness.hasStaleActiveFeed &&
+                    activeCodeFreshness.daysSinceUpdate !== null
+                      ? ` (stale: ${Math.round(activeCodeFreshness.daysSinceUpdate)}d > ${ACTIVE_FEED_PUBLISHER_STALE_DAYS}d)`
+                      : ''}
+                    {activeCodeFreshness.retrievedDateFormatted
+                      ? ` · DealBeacon last checked ${activeCodeFreshness.retrievedDateFormatted}`
+                      : ''}
+                    .
+                  </>
+                )}{' '}
+                Always verify live case status with the City of Omaha Permits Portal.
               </span>
             </li>
             <li className="flex items-start gap-2">
@@ -120,7 +144,7 @@ export function DataNoticePopover({
               <Landmark className="w-4 h-4 text-slate-700 shrink-0 mt-0.5" aria-hidden="true" />
               <span>
                 <strong className="text-slate-900">Annual Tax-Sale Snapshot:</strong>{' '}
-                Reflects observed appearances in Douglas County Treasurer annual delinquent tax-sale listings; it does not prove active foreclosure or current unpaid tax balance.
+                Badges display the observed Douglas County Treasurer annual tax-sale roll year (distinct from DealBeacon&apos;s retrieval date); a listing does not prove current unpaid delinquency or active foreclosure.
               </span>
             </li>
           </ul>

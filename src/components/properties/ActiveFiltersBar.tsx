@@ -3,7 +3,17 @@
 import React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { X, Clock, Info, FileQuestion, Landmark, Scale, CalendarClock, AlertTriangle } from 'lucide-react';
+import {
+  X,
+  Clock,
+  Info,
+  FileQuestion,
+  Landmark,
+  Scale,
+  CalendarClock,
+  AlertTriangle,
+  ExternalLink,
+} from 'lucide-react';
 import {
   buildActiveFilterChips,
   buildDiscoveryUrl,
@@ -16,16 +26,20 @@ import {
   parseIsoCalendarDate,
   sanitizeTenureYears,
 } from '@/lib/properties/discovery-constants';
-import { ACTIVE_FEED_PUBLISHER_STALE_DAYS } from '@/lib/code-enforcement/freshness';
+import {
+  ACTIVE_FEED_PUBLISHER_STALE_DAYS,
+  type DirectoryCodeFreshnessContext,
+} from '@/lib/code-enforcement/freshness';
+
+const OMAHA_ACCELA_ENFORCEMENT_PORTAL_URL =
+  'https://aca-prod.accela.com/OMAHA/Cap/CapHome.aspx?module=Enforcement&TabName=Enforcement';
 
 interface ActiveFiltersBarProps {
   currentFilters: DiscoveryFilterParams;
-  /** Optional active-feed publisher freshness summary derived from currently rendered properties */
-  freshnessContext?: {
-    hasStaleActiveFeed: boolean;
-    publisherDateFormatted: string | null;
-    daysSinceUpdate: number | null;
-  } | null;
+  /** Authoritative active-feed publisher vs DealBeacon retrieval freshness context */
+  freshnessContext?: DirectoryCodeFreshnessContext | null;
+  /** True when at least one currently rendered row includes a LATEST_ACTIVE_FEED code case */
+  pageHasActiveCodeRow?: boolean;
   /** True when the database does not yet have the Stage 19c parcel_assessment_snapshots table */
   assessmentMigrationPending?: boolean;
 }
@@ -41,6 +55,7 @@ const CHIP_TONE_CLASSES: Record<FilterChipTone, string> = {
 export function ActiveFiltersBar({
   currentFilters,
   freshnessContext,
+  pageHasActiveCodeRow = false,
   assessmentMigrationPending = false,
 }: ActiveFiltersBarProps) {
   const router = useRouter();
@@ -61,11 +76,15 @@ export function ActiveFiltersBar({
       parseIsoCalendarDate(currentFilters.transferredBefore)
   );
 
-  const showActiveFeedNotice =
+  const hasActiveCodeFilterSelected =
     currentFilters.codeEnforcementFilter === 'LATEST_ACTIVE_FEED' ||
+    currentFilters.codeEnforcementFilter === 'ABSENT_FROM_ACTIVE_FEED' ||
     currentFilters.hasLatestActiveFeedVacancy === 'true' ||
-    currentFilters.hasLatestActiveFeedDemoOrder === 'true' ||
-    Boolean(freshnessContext?.hasStaleActiveFeed);
+    currentFilters.hasLatestActiveFeedDemoOrder === 'true';
+
+  const showActiveFeedNotice =
+    hasActiveCodeFilterSelected ||
+    Boolean(pageHasActiveCodeRow && freshnessContext?.hasStaleActiveFeed);
 
   const showHistoricalNotice =
     currentFilters.codeEnforcementFilter === 'HISTORICAL_ONLY' ||
@@ -189,23 +208,45 @@ export function ActiveFiltersBar({
           {showActiveFeedNotice && (
             <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 border-l-4 border-l-amber-500 text-xs text-amber-950">
               <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
-              <p className="leading-relaxed">
-                <strong className="font-semibold">
-                  Active Code Feed Snapshot Freshness:
-                </strong>{' '}
-                {freshnessContext?.publisherDateFormatted ? (
-                  <>
-                    City of Omaha active feed layer was last updated{' '}
-                    <strong>{freshnessContext.publisherDateFormatted}</strong>
-                    {freshnessContext.hasStaleActiveFeed &&
-                    freshnessContext.daysSinceUpdate !== null
-                      ? ` (stale: ${Math.round(freshnessContext.daysSinceUpdate)} days > ${ACTIVE_FEED_PUBLISHER_STALE_DAYS}d)`
-                      : ''}
-                    .{' '}
-                  </>
-                ) : null}
-                Active-feed membership, vacancy flags, and demolition orders reflect the latest imported city snapshot and do not verify current on-site status today.
-              </p>
+              <div className="space-y-1 leading-relaxed">
+                <p>
+                  <strong className="font-semibold">
+                    Active Code Feed Freshness (Publisher vs. Retrieval):
+                  </strong>{' '}
+                  {freshnessContext?.publisherDateFormatted ? (
+                    <>
+                      City publisher last updated active feed:{' '}
+                      <strong>{freshnessContext.publisherDateFormatted}</strong>
+                      {freshnessContext.hasStaleActiveFeed &&
+                      freshnessContext.daysSinceUpdate !== null
+                        ? ` (stale: ${Math.round(freshnessContext.daysSinceUpdate)} days > ${ACTIVE_FEED_PUBLISHER_STALE_DAYS}d)`
+                        : ''}
+                      .{' '}
+                    </>
+                  ) : (
+                    <>City publisher update date unavailable. </>
+                  )}
+                  {freshnessContext?.retrievedDateFormatted && (
+                    <>
+                      DealBeacon last checked feed:{' '}
+                      <strong>{freshnessContext.retrievedDateFormatted}</strong>.{' '}
+                    </>
+                  )}
+                </p>
+                <p className="text-[11px] text-amber-900/90">
+                  A recent DealBeacon check does not mean the City has published newer code-enforcement data. Active-feed membership, vacancy flags, and demolition orders reflect the latest imported city snapshot and do not verify current on-site status —{' '}
+                  <a
+                    href={OMAHA_ACCELA_ENFORCEMENT_PORTAL_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-0.5 font-semibold text-brand-navy hover:text-blue-700 underline underline-offset-2 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                  >
+                    <span>verify live cases on Omaha Permits Portal</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  </a>
+                  .
+                </p>
+              </div>
             </div>
           )}
 
@@ -243,8 +284,8 @@ export function ActiveFiltersBar({
             <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-50/70 border border-amber-200 text-xs text-amber-950">
               <Landmark className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
               <p className="leading-relaxed">
-                <strong className="font-semibold">Annual Tax-Sale Snapshot:</strong>{' '}
-                Sourced from the Douglas County Treasurer annual delinquent tax-sale roll. A listing does not prove a current unpaid balance or active judicial foreclosure.
+                <strong className="font-semibold">Annual Tax-Sale Snapshot (Roll Year Shown on Badge):</strong>{' '}
+                Sourced from the Douglas County Treasurer annual delinquent tax-sale roll (each badge displays the observed tax-sale roll year, distinct from DealBeacon&apos;s retrieval date). A historical tax-sale listing does not prove a current unpaid balance or active judicial foreclosure.
               </p>
             </div>
           )}
