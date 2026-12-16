@@ -48,6 +48,8 @@ export const MAX_SAVED_PROPERTIES_PER_USER = 500;
 export const MAX_NOTES_PER_PROPERTY_PER_USER = 50;
 export const MAX_SAVED_LIST_PAGE_SIZE = 50;
 export const DEFAULT_SAVED_LIST_PAGE_SIZE = 25;
+export const MAX_PUBLIC_EXPORT_ROWS = 1_000;
+export const MAX_SAVED_EXPORT_ROWS = MAX_SAVED_PROPERTIES_PER_USER;
 export const MAX_SAVE_BODY_BYTES = 2_048; // 2 KB
 export const MAX_NOTE_BODY_BYTES = 8_192; // 8 KB
 
@@ -62,6 +64,15 @@ export const ALLOWED_SAVED_LIST_QUERY_PARAMS = [
   'sortBy',
   'page',
   'pageSize',
+] as const;
+export const ALLOWED_SAVED_EXPORT_QUERY_PARAMS = [
+  'status',
+  'priority',
+  'q',
+  'query',
+  'sort',
+  'sortBy',
+  'limit',
 ] as const;
 
 export class ResearchValidationError extends Error {
@@ -257,4 +268,31 @@ export function parsePositiveIntQueryParam(
     throw new ResearchValidationError(`Invalid ${label}.`);
   }
   return Math.min(parsed, maxValue);
+}
+
+/**
+ * Strictly validates an optional CSV export row limit WITHOUT silent clamping.
+ * Rejects non-integers, 0, negative numbers, decimals, and values above `maxLimit`
+ * with HTTP 400 `VALIDATION_ERROR`.
+ */
+export function parseStrictExportLimit(
+  raw: string | null | undefined,
+  maxLimit: number
+): number {
+  if (raw === null || raw === undefined || raw.trim() === '') {
+    return maxLimit;
+  }
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new ResearchValidationError(
+      `Invalid limit. Expected a whole number between 1 and ${maxLimit}.`
+    );
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maxLimit) {
+    throw new ResearchValidationError(
+      `Export limit must be between 1 and ${maxLimit} rows.`
+    );
+  }
+  return parsed;
 }

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { POST as savePost } from '@/app/api/properties/[id]/save/route';
 import { POST as notesPost } from '@/app/api/properties/[id]/notes/route';
+import { GET as publicExportGet } from '@/app/api/properties/export/route';
+import { GET as savedExportGet } from '@/app/api/saved/export/route';
 import { POST as recalcPost } from '@/app/api/admin/recalculate/route';
 import { POST as switchRolePost } from '@/app/api/auth/switch-role/route';
 import { NextRequest } from 'next/server';
@@ -66,6 +68,24 @@ async function runApiSafeguardsTests() {
     assert.equal(data.code, 'UNAUTHENTICATED');
     assert.match(res.headers.get('cache-control') ?? '', /no-store/i);
     console.log('✔ PASS: Unauthenticated POST /api/properties/[id]/notes returned HTTP 401 UNAUTHENTICATED');
+  }
+
+  // Test 3b: Unauthenticated GET /api/properties/export & GET /api/saved/export fail closed with HTTP 401
+  {
+    const pubReq = new NextRequest('http://localhost:3000/api/properties/export?zip=68104');
+    const pubRes = await publicExportGet(pubReq);
+    const pubData = await pubRes.json();
+    assert.equal(pubRes.status, 401, 'Unauthenticated public CSV export must return HTTP 401');
+    assert.equal(pubData.code, 'UNAUTHENTICATED');
+    assert.match(pubRes.headers.get('cache-control') ?? '', /private, no-store/i);
+
+    const savedReq = new NextRequest('http://localhost:3000/api/saved/export');
+    const savedRes = await savedExportGet(savedReq);
+    const savedData = await savedRes.json();
+    assert.equal(savedRes.status, 401, 'Unauthenticated saved CSV export must return HTTP 401');
+    assert.equal(savedData.code, 'UNAUTHENTICATED');
+    assert.match(savedRes.headers.get('cache-control') ?? '', /private, no-store/i);
+    console.log('✔ PASS: Unauthenticated GET /api/properties/export & /api/saved/export returned HTTP 401 UNAUTHENTICATED');
   }
 
   // Test 4: POST /api/admin/recalculate remains HTTP 501 FEATURE_DISABLED

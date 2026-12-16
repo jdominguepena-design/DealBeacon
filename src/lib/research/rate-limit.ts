@@ -2,7 +2,7 @@ import type { PrismaClient } from '@prisma/client';
 import { prisma as defaultPrisma } from '@/lib/db';
 import { ResearchRateLimitError } from '@/lib/research/constants';
 
-export type ResearchRateLimitAction = 'save' | 'note';
+export type ResearchRateLimitAction = 'save' | 'note' | 'export_public' | 'export_saved';
 
 export interface ResearchRateLimitConfig {
   windowMs: number;
@@ -15,7 +15,15 @@ export const RESEARCH_RATE_LIMITS: Record<
 > = {
   save: { windowMs: 15 * 60 * 1000, max: 60 },
   note: { windowMs: 15 * 60 * 1000, max: 30 },
+  export_public: { windowMs: 15 * 60 * 1000, max: 5 },
+  export_saved: { windowMs: 15 * 60 * 1000, max: 10 },
 };
+
+function buildRateLimitKey(action: ResearchRateLimitAction, userId: string): string {
+  if (action === 'export_public') return `export:public:${userId}`;
+  if (action === 'export_saved') return `export:saved:${userId}`;
+  return `research:${action}:${userId}`;
+}
 
 export interface RateLimitCheckResult {
   allowed: boolean;
@@ -50,7 +58,7 @@ export async function checkUserWriteRateLimit(
   const db = options?.db ?? defaultPrisma;
   const nowMs = options?.nowMs ?? Date.now();
   const cfg = options?.config ?? RESEARCH_RATE_LIMITS[action];
-  const key = `research:${action}:${userId}`;
+  const key = buildRateLimitKey(action, userId);
   const nowBig = BigInt(nowMs);
   const windowCutoffBig = BigInt(nowMs - cfg.windowMs);
 
