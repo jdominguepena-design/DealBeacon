@@ -24,6 +24,7 @@ import {
 import {
   DISCOVERY_SORT_OPTIONS,
   OMAHA_SCHOOL_DISTRICTS,
+  SCORE_TIER_FILTER_OPTIONS,
   TRANSFER_TENURE_PRESETS,
   VALID_OMAHA_ZIP_CODES,
   sanitizeSortOption,
@@ -210,6 +211,38 @@ function FilterFields({
 
   return (
     <div className="space-y-4">
+      {/* Group 00: Opportunity Signal Tier (Explainable Scoring v2) */}
+      <CollapsibleFilterGroup title="Opportunity Signal Tier" defaultOpen>
+        <div className="space-y-1.5">
+          <label
+            htmlFor={`${idPrefix}-score-tier`}
+            className="block text-[11px] font-medium text-slate-600"
+          >
+            Signal Score Threshold
+          </label>
+          <select
+            id={`${idPrefix}-score-tier`}
+            value={values.scoreTier || 'ALL'}
+            onChange={(e) =>
+              onChange({
+                scoreTier: e.target.value === 'ALL' ? null : e.target.value,
+              })
+            }
+            className="w-full h-9 bg-white border border-slate-300 rounded-lg px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+          >
+            <option value="ALL">All Signal Tiers (incl. Not Ranked)</option>
+            {SCORE_TIER_FILTER_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <p className="text-[11px] text-slate-500 leading-snug">
+            Filters eligible parcels by public-record signal score. Public, tax-exempt, and utility parcels are excluded from tier filters but remain searchable in normal browsing.
+          </p>
+        </div>
+      </CollapsibleFilterGroup>
+
       {/* Group 0: Location & School District */}
       <CollapsibleFilterGroup title="Location & School District" defaultOpen>
         <div className="space-y-1">

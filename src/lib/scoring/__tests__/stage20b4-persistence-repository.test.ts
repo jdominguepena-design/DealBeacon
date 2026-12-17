@@ -17,6 +17,7 @@ import {
   SCORE_TIER_MIN_SCORES,
 } from '@/lib/properties/discovery-constants';
 import {
+  buildBucketedScoreSortSqlQueries,
   buildPrismaWhere,
   buildPropertyNativeOrderBy,
   buildSnapshotSortSqlQueries,
@@ -348,12 +349,10 @@ async function runPhase2C1Tests() {
     assert.equal(getScoreTierMinScore('MODERATE_PLUS'), 30);
     assert.equal(getScoreTierMinScore('MILD_PLUS'), 15);
 
-    // UI sort dropdown must NOT expose score_desc during Phase 2C.1
-    assert.equal(
-      DISCOVERY_SORT_OPTIONS.some((o) => o.value === 'score_desc'),
-      false,
-      'DISCOVERY_SORT_OPTIONS (UI) must not expose score_desc until Phase 2C.2'
-    );
+    // Phase 2C.2: UI sort dropdown now exposes score_desc as "Highest Signal Score"
+    const scoreSortOpt = DISCOVERY_SORT_OPTIONS.find((o) => o.value === 'score_desc');
+    assert.ok(scoreSortOpt, 'DISCOVERY_SORT_OPTIONS must expose score_desc in Phase 2C.2');
+    assert.equal(scoreSortOpt?.label, 'Highest Signal Score');
     assert.equal(sanitizeSortOption('score_desc'), 'score_desc');
     assert.equal(isScoreBackedSort('score_desc'), true);
     assert.equal(isScoreBackedSort('assessed_desc'), false);
@@ -394,6 +393,7 @@ async function runPhase2C1Tests() {
     assert.ok(tierJson.includes('"path":["eligibilityStatus"],"equals":"ELIGIBLE"'));
 
     // 5C. Parameterized SQL query for score_desc without snapshot filters omits snapshot JOIN
+    //     and uses index-friendly JSONB containment (@> jsonb_build_object) for fail-closed v2 matching
     const sqlScoreOnly = buildSnapshotSortSqlQueries(
       { scoreTier: 'HIGH', zip: '68111' },
       'score_desc',
@@ -405,14 +405,44 @@ async function runPhase2C1Tests() {
     assert.ok(!countSqlText.includes('parcel_assessment_snapshots'), 'score_desc without snapshot filters must skip snapshot JOIN');
     assert.ok(countSqlText.includes('p."opportunityScore" >= ?'));
     assert.ok(countSqlText.includes('p."lastScoredAt" IS NOT NULL'));
-    assert.ok(countSqlText.includes(`(p."scoreBreakdownJson"->>'eligibilityStatus') = 'ELIGIBLE'`));
+    assert.ok(
+      countSqlText.includes(`p."scoreBreakdownJson" @> jsonb_build_object`),
+      'scoreTier SQL must validate schemaVersion, scoreVersion, eligibilityStatus, and score parity via parameterized JSONB containment'
+    );
     assert.ok(sqlScoreOnly.countSql.values.includes(50));
-    assert.ok(sqlScoreOnly.countSql.values.includes('2'));
+    assert.ok(sqlScoreOnly.countSql.values.includes(2));
     assert.ok(sqlScoreOnly.countSql.values.includes(SCORING_CONFIG_V2.scoreVersion));
     assert.ok(
-      idsSqlText.includes('THEN p."opportunityScore" ELSE -1 END DESC, p."parcelId" ASC, p."id" ASC'),
-      'score_desc ORDER BY must fail closed to -1 for unscored/gated/version-mismatched rows'
+      idsSqlText.includes('ORDER BY p."opportunityScore" DESC, p."parcelId" ASC, p."id" ASC'),
+      'scoreTier-filtered score_desc uses direct index-order ORDER BY since WHERE enforces valid v2 rows'
     );
+
+    const sqlScoreUnfiltered = buildSnapshotSortSqlQueries(
+      { zip: '68111' },
+      'score_desc',
+      { skip: 0, pageSize: 25 }
+    );
+    assert.ok(
+      sqlScoreUnfiltered.idsSql.strings
+        .join('?')
+        .includes('THEN p."opportunityScore" ELSE -1 END DESC, p."parcelId" ASC, p."id" ASC'),
+      'Unfiltered score_desc fallback ORDER BY must fail closed to -1 for unscored/gated/version-mismatched rows'
+    );
+
+    // 5C2. Bucketed score_desc query partitions positive scored, genuine 0/100, and invalid/excluded rows
+    const bucketed = buildBucketedScoreSortSqlQueries(
+      { zip: '68111' },
+      { skip: 0, pageSize: 25 }
+    );
+    const b0Text = bucketed.bucket0IdsSql.strings.join('?');
+    assert.ok(b0Text.includes('p."opportunityScore" > 0'));
+    assert.ok(b0Text.includes('ORDER BY p."opportunityScore" DESC, p."parcelId" ASC, p."id" ASC'));
+    const b1Text = bucketed.buildBucket1IdsSql(0, 25).strings.join('?');
+    assert.ok(b1Text.includes('p."opportunityScore" = 0'));
+    assert.ok(b1Text.includes('ORDER BY p."parcelId" ASC, p."id" ASC'));
+    const b2Text = bucketed.buildBucket2IdsSql(0, 25).strings.join('?');
+    assert.ok(b2Text.includes('NOT COALESCE('));
+    assert.ok(b2Text.includes('ORDER BY p."parcelId" ASC, p."id" ASC'));
 
     // 5D. Combining score_desc WITH snapshot filters cleanly adds INNER JOIN parcel_assessment_snapshots
     const sqlScorePlusSnap = buildSnapshotSortSqlQueries(
@@ -456,7 +486,18 @@ async function runPhase2C1Tests() {
       $queryRaw: async (sql: any) => {
         rawQueryCount++;
         const text = sql.strings.join('?');
-        if (text.includes('COUNT(*)')) return [{ total: BigInt(2) }];
+        // Bucketed score_desc queries:
+        // - totalCount (no > 0 / = 0 filter): 2 total rows (1 positive scored, 0 genuine zero, 1 unscored)
+        // - bucket0Count (has > 0): 1 row
+        // - bucket1Count (has = 0): 0 rows
+        if (text.includes('COUNT(*)')) {
+          if (text.includes('p."opportunityScore" > 0')) return [{ total: BigInt(1) }];
+          if (text.includes('p."opportunityScore" = 0')) return [{ total: BigInt(0) }];
+          return [{ total: BigInt(2) }];
+        }
+        if (text.includes('p."opportunityScore" > 0')) return [{ id: 'p-scored' }];
+        if (text.includes('p."opportunityScore" = 0')) return [];
+        if (text.includes('NOT COALESCE(')) return [{ id: 'p-unscored' }];
         return [{ id: 'p-scored' }, { id: 'p-unscored' }];
       },
       property: {
@@ -538,7 +579,7 @@ async function runPhase2C1Tests() {
       { page: 1, pageSize: 25 },
       mockDb
     );
-    assert.equal(rawQueryCount, 2, 'score_desc uses two-step parameterized count + ID query');
+    assert.ok(rawQueryCount >= 2, 'score_desc executes bucketed parameterized SQL queries');
     assert.equal(listRes.meta.totalRecords, 2);
     assert.equal(listRes.properties[0].id, 'p-scored', 'Ordered by ID page order (scored before unscored)');
     assert.equal(listRes.properties[0].opportunityScoreSummary?.status, 'SCORED');

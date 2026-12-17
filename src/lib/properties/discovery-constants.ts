@@ -122,6 +122,27 @@ export const SCORE_TIER_MIN_SCORES: Readonly<Record<ScoreTierFilterValue, number
   MILD_PLUS: 15,
 } as const;
 
+export const SCORE_TIER_FILTER_OPTIONS: ReadonlyArray<{
+  value: ScoreTierFilterValue;
+  label: string;
+  shortLabel: string;
+  minScore: number;
+}> = [
+  { value: 'HIGH', label: 'High Signals (50+)', shortLabel: 'High (50+)', minScore: 50 },
+  {
+    value: 'MODERATE_PLUS',
+    label: 'Moderate or Higher (30+)',
+    shortLabel: 'Moderate+ (30+)',
+    minScore: 30,
+  },
+  {
+    value: 'MILD_PLUS',
+    label: 'Mild or Higher (15+)',
+    shortLabel: 'Mild+ (15+)',
+    minScore: 15,
+  },
+] as const;
+
 const VALID_SCORE_TIER_VALUES = new Set<ScoreTierFilterValue>([
   'HIGH',
   'MODERATE_PLUS',
@@ -140,6 +161,10 @@ export function getScoreTierMinScore(tier: ScoreTierFilterValue): number {
   return SCORE_TIER_MIN_SCORES[tier];
 }
 
+export function getScoreTierFilterOption(tier: ScoreTierFilterValue) {
+  return SCORE_TIER_FILTER_OPTIONS.find((o) => o.value === tier) ?? null;
+}
+
 export type PropertySortOption =
   | 'pin_asc'
   | 'score_desc'
@@ -153,15 +178,14 @@ export type PropertySortOption =
   | 'address_desc';
 
 /**
- * Currently visible UI sort options for /properties.
- * NOTE: `score_desc` is intentionally excluded from `DISCOVERY_SORT_OPTIONS` during
- * Stage 20b.4 Phase 2C.1 so scoring UI remains disabled until Phase 2C.2 authorization.
+ * User-selectable directory sort options for /properties.
  */
 export const DISCOVERY_SORT_OPTIONS: ReadonlyArray<{
   value: PropertySortOption;
   label: string;
 }> = [
   { value: 'pin_asc', label: 'Parcel PIN (Default)' },
+  { value: 'score_desc', label: 'Highest Signal Score' },
   { value: 'assessed_desc', label: 'Assessed Value: High to Low' },
   { value: 'assessed_asc', label: 'Assessed Value: Low to High' },
   { value: 'transfer_desc', label: 'Last Recorded Transfer: Newest' },
@@ -172,10 +196,9 @@ export const DISCOVERY_SORT_OPTIONS: ReadonlyArray<{
   { value: 'address_desc', label: 'Address: Z to A' },
 ] as const;
 
-const VALID_SORT_SET = new Set<PropertySortOption>([
-  ...DISCOVERY_SORT_OPTIONS.map((o) => o.value),
-  'score_desc',
-]);
+const VALID_SORT_SET = new Set<PropertySortOption>(
+  DISCOVERY_SORT_OPTIONS.map((o) => o.value)
+);
 
 export function sanitizeSortOption(raw: string | null | undefined): PropertySortOption {
   if (!raw || typeof raw !== 'string') return 'pin_asc';

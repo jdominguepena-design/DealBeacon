@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { IngestionRunDTO, SourceRecordDTO, SignalDTO } from '@/types';
-import { SCORING_CONFIG } from '@/lib/scoring/scoring.config';
+import { SCORING_CONFIG_V2 } from '@/lib/scoring/v2';
 import {
   ShieldAlert,
   Database,
@@ -259,120 +259,249 @@ export function AdminConsoleView({
         </SectionCard>
       </div>
 
-      {/* Configurable Scoring Engine Weights Matrix */}
-      <SectionCard>
+      {/* Calibrated Opportunity Scoring v2 Configuration Matrix (Read-Only) */}
+      <SectionCard id="scoring-v2-matrix">
         <SectionCardHeader
-          title="Opportunity Scoring Configuration Matrix"
-          subtitle="Reference view of calibrated scoring parameters (stored scores remain disabled in public UI)."
+          title="Opportunity Scoring v2 Configuration Matrix"
+          subtitle="Read-only reference of calibrated v2.0.0 weights (45 / 20 / 16 / 9 / 10), tier thresholds (50 / 30 / 15), and accuracy safeguards. Bulk HTTP recalculation remains disabled (501)."
           icon={<Sliders className="w-4 h-4" aria-hidden="true" />}
           action={
             <span className="text-[11px] font-mono text-slate-600 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-              src/lib/scoring/scoring.config.ts
+              src/lib/scoring/v2/config.ts · v{SCORING_CONFIG_V2.scoreVersion}
             </span>
           }
         />
 
-        <div className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-          {/* Financial Distress Rules */}
-          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-slate-900">Financial Distress</span>
-              <span className="text-[11px] font-semibold text-rose-800 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
-                Max {SCORING_CONFIG.categories.FINANCIAL_DISTRESS.maxPoints} pts
-              </span>
+        <div className="p-4 sm:p-5 space-y-4 text-xs">
+          {/* Five Calibrated Category Weight Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {/* 1. Code Enforcement (45 pts) */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">1. Code Enforcement</span>
+                <span className="text-[11px] font-semibold text-rose-800 bg-rose-50 px-2 py-0.5 rounded border border-rose-200 tabular-nums">
+                  Max {SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.maxPoints} pts
+                </span>
+              </div>
+              <ul className="space-y-1.5 text-slate-600 text-xs pt-1 tabular-nums">
+                <li className="flex justify-between gap-2">
+                  <span>Active Severe / Demo (Fresh / Stale)</span>
+                  <span className="text-emerald-700 font-semibold whitespace-nowrap">
+                    +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.CODE_ACTIVE_SEVERE_FRESH.points} / +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.CODE_ACTIVE_SEVERE_STALE.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Active Confirmed (Fresh / Stale)</span>
+                  <span className="text-emerald-700 font-semibold whitespace-nowrap">
+                    +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.CODE_ACTIVE_CONFIRMED_FRESH.points} / +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.CODE_ACTIVE_CONFIRMED_STALE.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Active Pending (Fresh / Stale)</span>
+                  <span className="text-slate-700 font-semibold whitespace-nowrap">
+                    +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.CODE_ACTIVE_PENDING_FRESH.points} / +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.CODE_ACTIVE_PENDING_STALE.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Vacancy (Fresh / Stale / Same-Case)</span>
+                  <span className="text-emerald-700 font-semibold whitespace-nowrap">
+                    +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.VACANCY_ACTIVE_FRESH.points} / +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.VACANCY_ACTIVE_STALE.points} / +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.VACANCY_SAME_CASE_CAPPED_STALE.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Repeat Open 24m (Fresh / Stale / Hist.)</span>
+                  <span className="text-slate-700 font-semibold whitespace-nowrap">
+                    +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.CODE_REPEAT_ACTIVE_24M_FRESH.points} / +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.CODE_REPEAT_ACTIVE_24M_STALE.points} / +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.CODE_REPEAT_HISTORICAL_24M.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Historical 2024 (Severe / Open / Pend.)</span>
+                  <span className="text-slate-700 font-semibold whitespace-nowrap">
+                    +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.CODE_HISTORICAL_OPEN_SEVERE.points} / +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.CODE_HISTORICAL_OPEN_STANDARD.points} / +{SCORING_CONFIG_V2.categories.CODE_ENFORCEMENT.rules.CODE_HISTORICAL_OPEN_PENDING.points}
+                  </span>
+                </li>
+              </ul>
             </div>
-            <ul className="space-y-1.5 text-slate-600 text-xs pt-1 tabular-nums">
-              <li className="flex justify-between gap-2">
-                <span>Multi-Year Tax Delinquent</span>
-                <span className="text-emerald-700 font-semibold">
-                  +{SCORING_CONFIG.categories.FINANCIAL_DISTRESS.rules.TAX_DELINQUENT_MULTI_YEAR.points}
-                </span>
-              </li>
-              <li className="flex justify-between gap-2">
-                <span>Single-Year Tax Delinquent</span>
-                <span className="text-emerald-700 font-semibold">
-                  +{SCORING_CONFIG.categories.FINANCIAL_DISTRESS.rules.TAX_DELINQUENT_SINGLE_YEAR.points}
-                </span>
-              </li>
-              <li className="flex justify-between gap-2">
-                <span>Delinquent Balance &gt; $3k</span>
-                <span className="text-emerald-700 font-semibold">
-                  +{SCORING_CONFIG.categories.FINANCIAL_DISTRESS.rules.HIGH_DELINQUENT_BALANCE.points}
-                </span>
-              </li>
-            </ul>
-          </div>
 
-          {/* Property Distress Rules */}
-          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-slate-900">Property Distress</span>
-              <span className="text-[11px] font-semibold text-amber-900 bg-amber-50 px-2 py-0.5 rounded border border-amber-300">
-                Max {SCORING_CONFIG.categories.PROPERTY_DISTRESS.maxPoints} pts
-              </span>
+            {/* 2. Historical Tax Sale (20 pts) */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">2. Historical Tax Sale</span>
+                <span className="text-[11px] font-semibold text-amber-900 bg-amber-50 px-2 py-0.5 rounded border border-amber-300 tabular-nums">
+                  Max {SCORING_CONFIG_V2.categories.TAX_SALE_HISTORY.maxPoints} pts
+                </span>
+              </div>
+              <ul className="space-y-1.5 text-slate-600 text-xs pt-1 tabular-nums">
+                <li className="flex justify-between gap-2">
+                  <span>Recent Annual Roll (≤{SCORING_CONFIG_V2.categories.TAX_SALE_HISTORY.recentRollMaxAgeYears} yrs)</span>
+                  <span className="text-emerald-700 font-semibold">
+                    +{SCORING_CONFIG_V2.categories.TAX_SALE_HISTORY.rules.TAX_SALE_RECENT_ROLL.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Older Annual Roll (3–{SCORING_CONFIG_V2.categories.TAX_SALE_HISTORY.olderRollMaxAgeYears} yrs)</span>
+                  <span className="text-slate-700 font-semibold">
+                    +{SCORING_CONFIG_V2.categories.TAX_SALE_HISTORY.rules.TAX_SALE_OLDER_ROLL.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Aged / Unspecified Roll Year</span>
+                  <span className="text-slate-700 font-semibold">
+                    +{SCORING_CONFIG_V2.categories.TAX_SALE_HISTORY.rules.TAX_SALE_AGED_OR_UNSPECIFIED_ROLL.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Multi-Year Roll Appearance (2+ yrs)</span>
+                  <span className="text-emerald-700 font-semibold">
+                    +{SCORING_CONFIG_V2.categories.TAX_SALE_HISTORY.rules.TAX_SALE_MULTI_YEAR_APPEARANCE.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Nominal Certificate (&lt;${SCORING_CONFIG_V2.categories.TAX_SALE_HISTORY.nominalCertificateThresholdDollars} Cap)</span>
+                  <span className="text-amber-800 font-semibold">
+                    +{SCORING_CONFIG_V2.categories.TAX_SALE_HISTORY.rules.TAX_SALE_NOMINAL_CERTIFICATE_CAPPED.points} max
+                  </span>
+                </li>
+              </ul>
             </div>
-            <ul className="space-y-1.5 text-slate-600 text-xs pt-1 tabular-nums">
-              <li className="flex justify-between gap-2">
-                <span>Severe / Demo (Active Fresh / Stale)</span>
-                <span className="text-emerald-700 font-semibold whitespace-nowrap">
-                  +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_ACTIVE_FEED_SEVERE.points} / +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_ACTIVE_FEED_SEVERE_STALE.points}
-                </span>
-              </li>
-              <li className="flex justify-between gap-2">
-                <span>Confirmed Code (Active Fresh / Stale)</span>
-                <span className="text-emerald-700 font-semibold whitespace-nowrap">
-                  +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_ACTIVE_FEED_CONFIRMED.points} / +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_ACTIVE_FEED_CONFIRMED_STALE.points}
-                </span>
-              </li>
-              <li className="flex justify-between gap-2">
-                <span>Historical Baseline (Severe / Open / Pend.)</span>
-                <span className="text-slate-700 font-semibold whitespace-nowrap">
-                  +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_HISTORICAL_UNCONFIRMED_SEVERE.points} / +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_HISTORICAL_UNCONFIRMED_STANDARD.points} / +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.CODE_HISTORICAL_UNCONFIRMED_PENDING.points}
-                </span>
-              </li>
-              <li className="flex justify-between gap-2">
-                <span>Vacancy (Fresh / Stale / Capped)</span>
-                <span className="text-emerald-700 font-semibold whitespace-nowrap">
-                  +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.VACANCY_LATEST_ACTIVE_FEED.points} / +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.VACANCY_LATEST_ACTIVE_FEED_STALE.points} / +{SCORING_CONFIG.categories.PROPERTY_DISTRESS.rules.VACANCY_SAME_CASE_CAPPED_STALE.points}
-                </span>
-              </li>
-            </ul>
-          </div>
 
-          {/* Ownership & Bonuses */}
-          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-slate-900">Ownership &amp; Convergence</span>
-              <span className="text-[11px] font-semibold text-sky-900 bg-sky-50 px-2 py-0.5 rounded border border-sky-200">
-                Max {SCORING_CONFIG.categories.OWNERSHIP_SIGNALS.maxPoints} pts
-              </span>
+            {/* 3. Ownership & Tenure (16 pts) */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">3. Ownership &amp; Tenure</span>
+                <span className="text-[11px] font-semibold text-blue-900 bg-blue-50 px-2 py-0.5 rounded border border-blue-200 tabular-nums">
+                  Max {SCORING_CONFIG_V2.categories.OWNERSHIP_AND_TENURE.maxPoints} pts ({SCORING_CONFIG_V2.categories.OWNERSHIP_AND_TENURE.standaloneMaxPoints} solo)
+                </span>
+              </div>
+              <ul className="space-y-1.5 text-slate-600 text-xs pt-1 tabular-nums">
+                <li className="flex justify-between gap-2">
+                  <span>Out-of-State Mailing (Est.)</span>
+                  <span className="text-emerald-700 font-semibold">
+                    +{SCORING_CONFIG_V2.categories.OWNERSHIP_AND_TENURE.rules.OWNER_OUT_OF_STATE.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>In-State Likely Absentee (Est.)</span>
+                  <span className="text-emerald-700 font-semibold">
+                    +{SCORING_CONFIG_V2.categories.OWNERSHIP_AND_TENURE.rules.OWNER_ABSENTEE_IN_STATE.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Valid Transfer Tenure ({SCORING_CONFIG_V2.categories.OWNERSHIP_AND_TENURE.longTenureMinYears}+ yrs)</span>
+                  <span className="text-emerald-700 font-semibold">
+                    +{SCORING_CONFIG_V2.categories.OWNERSHIP_AND_TENURE.rules.TRANSFER_TENURE_LONG.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Valid Transfer Tenure ({SCORING_CONFIG_V2.categories.OWNERSHIP_AND_TENURE.mediumTenureMinYears}–{SCORING_CONFIG_V2.categories.OWNERSHIP_AND_TENURE.longTenureMinYears - 1} yrs)</span>
+                  <span className="text-slate-700 font-semibold">
+                    +{SCORING_CONFIG_V2.categories.OWNERSHIP_AND_TENURE.rules.TRANSFER_TENURE_MEDIUM.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>UNKNOWN Tri-State Classification</span>
+                  <span className="text-slate-500 font-mono">0 pts</span>
+                </li>
+              </ul>
             </div>
-            <ul className="space-y-1.5 text-slate-600 text-xs pt-1 tabular-nums">
-              <li className="flex justify-between gap-2">
-                <span>Absentee (Out-of-State)</span>
-                <span className="text-emerald-700 font-semibold">
-                  +{SCORING_CONFIG.categories.OWNERSHIP_SIGNALS.rules.ABSENTEE_OUT_OF_STATE.points}
+
+            {/* 4. Authoritative Recency (9 pts) */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">4. Authoritative Recency</span>
+                <span className="text-[11px] font-semibold text-indigo-900 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200 tabular-nums">
+                  Max {SCORING_CONFIG_V2.categories.SIGNAL_RECENCY.maxPoints} pts
                 </span>
-              </li>
-              <li className="flex justify-between gap-2">
-                <span>Absentee (In-State)</span>
-                <span className="text-emerald-700 font-semibold">
-                  +{SCORING_CONFIG.categories.OWNERSHIP_SIGNALS.rules.ABSENTEE_IN_STATE.points}
+              </div>
+              <ul className="space-y-1.5 text-slate-600 text-xs pt-1 tabular-nums">
+                <li className="flex justify-between gap-2">
+                  <span>Municipal Event ≤ 30 Days</span>
+                  <span className="text-emerald-700 font-semibold">
+                    +{SCORING_CONFIG_V2.categories.SIGNAL_RECENCY.rules.RECENCY_UNDER_30_DAYS.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Municipal Event 31–90 Days</span>
+                  <span className="text-emerald-700 font-semibold">
+                    +{SCORING_CONFIG_V2.categories.SIGNAL_RECENCY.rules.RECENCY_31_TO_90_DAYS.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Municipal Event 91–180 Days</span>
+                  <span className="text-slate-700 font-semibold">
+                    +{SCORING_CONFIG_V2.categories.SIGNAL_RECENCY.rules.RECENCY_91_TO_180_DAYS.points}
+                  </span>
+                </li>
+              </ul>
+            </div>
+
+            {/* 5. Independent Convergence (10 pts) */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">5. Independent Convergence</span>
+                <span className="text-[11px] font-semibold text-white bg-brand-navy px-2 py-0.5 rounded border border-brand-navy tabular-nums">
+                  Max {SCORING_CONFIG_V2.categories.SIGNAL_CONVERGENCE.maxPoints} pts
                 </span>
-              </li>
-              <li className="flex justify-between gap-2">
-                <span>Long Tenure (&gt;15 Years)</span>
-                <span className="text-emerald-700 font-semibold">
-                  +{SCORING_CONFIG.categories.OWNERSHIP_SIGNALS.rules.LONG_TERM_OWNERSHIP.points}
+              </div>
+              <ul className="space-y-1.5 text-slate-600 text-xs pt-1 tabular-nums">
+                <li className="flex justify-between gap-2">
+                  <span>3-Way Independent Pillars</span>
+                  <span className="text-emerald-700 font-semibold">
+                    +{SCORING_CONFIG_V2.categories.SIGNAL_CONVERGENCE.rules.CONVERGENCE_THREE_WAY.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>2-Way Independent Pillars</span>
+                  <span className="text-emerald-700 font-semibold">
+                    +{SCORING_CONFIG_V2.categories.SIGNAL_CONVERGENCE.rules.CONVERGENCE_TWO_WAY.points}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Quarantined / Closed / 311 Signals</span>
+                  <span className="text-slate-500 font-mono">0 pts (excluded)</span>
+                </li>
+              </ul>
+            </div>
+
+            {/* Calibrated Score Tiers & Safeguards */}
+            <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">Calibrated Tiers &amp; Safeguards</span>
+                <span className="text-[11px] font-mono text-slate-600">
+                  {SCORING_CONFIG_V2.tiers.highSignalMinScore} / {SCORING_CONFIG_V2.tiers.moderateSignalMinScore} / {SCORING_CONFIG_V2.tiers.mildSignalMinScore}
                 </span>
-              </li>
-              <li className="flex justify-between gap-2">
-                <span>Multi-Distress Convergence Bonus</span>
-                <span className="text-emerald-700 font-semibold">
-                  +{SCORING_CONFIG.categories.COMPOUND_BONUS.points}
-                </span>
-              </li>
-            </ul>
+              </div>
+              <ul className="space-y-1.5 text-slate-600 text-xs pt-1 tabular-nums">
+                <li className="flex justify-between gap-2">
+                  <span>High Signal Cluster</span>
+                  <span className="font-semibold text-brand-navy">
+                    {SCORING_CONFIG_V2.tiers.highSignalMinScore}–{SCORING_CONFIG_V2.maxScore}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Moderate Signal Cluster</span>
+                  <span className="font-semibold text-amber-900">
+                    {SCORING_CONFIG_V2.tiers.moderateSignalMinScore}–{SCORING_CONFIG_V2.tiers.highSignalMinScore - 1}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Mild Signal Cluster</span>
+                  <span className="font-semibold text-sky-900">
+                    {SCORING_CONFIG_V2.tiers.mildSignalMinScore}–{SCORING_CONFIG_V2.tiers.moderateSignalMinScore - 1}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Low / Context Only</span>
+                  <span className="font-semibold text-slate-700">
+                    0–{SCORING_CONFIG_V2.tiers.mildSignalMinScore - 1}
+                  </span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span>Public / Exempt / Utility</span>
+                  <span className="font-semibold text-slate-600">Not Ranked</span>
+                </li>
+              </ul>
+            </div>
           </div>
         </div>
       </SectionCard>
