@@ -16,6 +16,11 @@ import {
   validateNoteContent,
 } from '@/lib/research/constants';
 import { isPrismaMissingTableError } from '@/lib/repositories/property-repository';
+import {
+  hydratePersistedScoreV2,
+  toCompactPropertyScoreSummaryV2,
+  type CompactPropertyScoreSummaryV2,
+} from '@/lib/scoring/v2';
 
 export interface PrivateSavedPropertyRecord {
   id: string;
@@ -60,6 +65,7 @@ export interface SavedPropertyListItem {
       assessmentYear: number | null;
       valuationState: 'ASSESSED_POSITIVE' | 'ZERO_ASSESSED_OR_EXEMPT' | 'UNAVAILABLE' | 'UNMATCHED';
     };
+    opportunityScoreSummary?: CompactPropertyScoreSummaryV2;
   };
 }
 
@@ -691,6 +697,10 @@ export async function listSavedPropertiesForUser(
           propertyType: true,
           yearBuilt: true,
           squareFeet: true,
+          opportunityScore: true,
+          dataConfidence: true,
+          scoreBreakdownJson: true,
+          lastScoredAt: true,
           ownershipRecords: {
             where: { isCurrent: true },
             take: 1,
@@ -800,6 +810,14 @@ export async function listSavedPropertiesForUser(
       squareFeet: row.property.squareFeet,
       ownerName: row.property.ownershipRecords?.[0]?.ownerName ?? null,
       assessment: classifyAssessmentSnapshot(latestAssessmentByProperty.get(row.propertyId)),
+      opportunityScoreSummary: toCompactPropertyScoreSummaryV2(
+        hydratePersistedScoreV2({
+          opportunityScore: row.property.opportunityScore,
+          dataConfidence: row.property.dataConfidence,
+          scoreBreakdownJson: row.property.scoreBreakdownJson,
+          lastScoredAt: row.property.lastScoredAt,
+        })
+      ),
     },
   }));
 

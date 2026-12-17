@@ -8,11 +8,13 @@ import { formatDisplayPropertyType, normalizeSearchQuery } from '@/lib/ui-helper
 import {
   excludesZeroAssessedByDefault,
   getSchoolDistrictOption,
+  getScoreTierFilterOption,
   parseAssessedValueBound,
   parseIsoCalendarDate,
   sanitizeAuthoritativeZip,
   sanitizeOutOfStateStatus,
   sanitizeSchoolDistrictCode,
+  sanitizeScoreTierFilter,
   sanitizeSortOption,
   sanitizeTenureYears,
 } from '@/lib/properties/discovery-constants';
@@ -42,6 +44,7 @@ export interface DiscoveryFilterParams {
   transferredAfter?: string;
   transferredBefore?: string;
   minTransferTenureYears?: string;
+  scoreTier?: string;
   sortBy?: string;
 }
 
@@ -78,6 +81,7 @@ export const ALL_DISCOVERY_FILTER_KEYS: ReadonlyArray<keyof DiscoveryFilterParam
   'hasLatestActiveFeedDemoOrder',
   'hasHistoricalOnlyVacancy',
   'hasHistoricalOnlyDemoOrder',
+  'scoreTier',
   'sortBy',
 ];
 
@@ -148,6 +152,17 @@ export function buildActiveFilterChips(
       id: 'query',
       label: `Search: "${normalizedQuery}"`,
       paramKeys: ['query'],
+      tone: 'navy',
+    });
+  }
+
+  const validScoreTier = sanitizeScoreTierFilter(filters.scoreTier);
+  if (validScoreTier) {
+    const opt = getScoreTierFilterOption(validScoreTier);
+    chips.push({
+      id: 'scoreTier',
+      label: `Signal Tier: ${opt ? opt.label : validScoreTier}`,
+      paramKeys: ['scoreTier'],
       tone: 'navy',
     });
   }

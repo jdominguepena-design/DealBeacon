@@ -14,8 +14,10 @@ import { TaxLiensCard } from '@/components/detail/TaxLiensCard';
 import { AssessmentTransferCard } from '@/components/detail/AssessmentTransferCard';
 import { CodeViolationsCard } from '@/components/detail/CodeViolationsCard';
 import { CopyPinButton } from '@/components/detail/CopyPinButton';
+import { OpportunityScoreCard } from '@/components/detail/OpportunityScoreCard';
 import { PropertyTimelineRail } from '@/components/detail/PropertyTimelineRail';
 import { InvestorResearchPanel } from '@/components/research/InvestorResearchPanel';
+import { SignalScorePill } from '@/components/scoring/SignalScorePill';
 import { getOptionalSessionUser } from '@/lib/auth';
 import {
   getSavedPropertyForUser,
@@ -114,6 +116,12 @@ export default async function PropertyDetailPage({
           aria-label="Property Profile Sections"
           className="flex flex-wrap items-center gap-1.5"
         >
+          <a
+            href="#opportunity-score"
+            className="px-2.5 py-1 rounded-md bg-white hover:bg-slate-100 text-brand-navy hover:text-blue-800 border border-slate-200 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+          >
+            Signal Score
+          </a>
           {availableSections.map((sec) => (
             <a
               key={sec.id}
@@ -138,6 +146,13 @@ export default async function PropertyDetailPage({
           </span>
           <CopyPinButton parcelId={property.parcelId} />
           <OmahaJurisdictionBadge />
+          <a
+            href="#opportunity-score"
+            className="rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1"
+            aria-label="Jump to Opportunity Signal Score breakdown"
+          >
+            <SignalScorePill summary={property.opportunityScoreSummary} />
+          </a>
           {property.codeEnforcementSummary?.primaryBadge && (
             <CodeEnforcementProvenanceBadge
               badge={property.codeEnforcementSummary.primaryBadge}
@@ -462,6 +477,7 @@ export default async function PropertyDetailPage({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Primary Public Records Column (8 cols) */}
         <div className="lg:col-span-8 space-y-6 min-w-0">
+          <OpportunityScoreCard summary={property.opportunityScoreSummary} />
           <AssessmentTransferCard
             assessmentTransfer={property.assessmentTransfer}
             availability={property.assessmentSnapshotStatus}

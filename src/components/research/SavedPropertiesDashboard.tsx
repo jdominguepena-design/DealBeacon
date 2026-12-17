@@ -49,6 +49,7 @@ import {
   useSafeRouterRefresh,
 } from '@/lib/research/sync-store';
 import { formatDisplayPropertyType } from '@/lib/ui-helpers';
+import { SignalScorePill } from '@/components/scoring/SignalScorePill';
 
 export interface SavedPropertiesDashboardProps {
   initialData: SavedPropertiesListResult;
@@ -967,6 +968,17 @@ export function SavedPropertiesDashboard({
                             <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-medium">
                               {formatDisplayPropertyType(p.propertyType)}
                             </span>
+                            {p.opportunityScoreSummary && (
+                              <div className="pt-1 border-t border-slate-100 space-y-0.5">
+                                <span className="text-[10px] uppercase font-semibold tracking-wider text-slate-400 block">
+                                  Public Signal Score
+                                </span>
+                                <SignalScorePill
+                                  summary={p.opportunityScoreSummary}
+                                  compact
+                                />
+                              </div>
+                            )}
                           </div>
                         </td>
 
@@ -1107,6 +1119,17 @@ export function SavedPropertiesDashboard({
                         {p.city}, {p.state} {p.zip || ''}
                       </span>
                     </div>
+                    {p.opportunityScoreSummary && (
+                      <div className="pt-1 space-y-0.5">
+                        <span className="text-[10px] uppercase font-semibold tracking-wider text-slate-400 block">
+                          Public Signal Score
+                        </span>
+                        <SignalScorePill
+                          summary={p.opportunityScoreSummary}
+                          compact
+                        />
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5 p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-xs">

@@ -26,6 +26,7 @@ import {
   sanitizeAuthoritativeZip,
 } from '@/lib/properties/discovery-constants';
 import { QuickSaveButton } from '@/components/research/QuickSaveButton';
+import { SignalScorePill } from '@/components/scoring/SignalScorePill';
 import type { LeadStatus, PriorityLevel } from '@/types';
 
 interface PropertyTableProps {
@@ -298,6 +299,10 @@ export function PropertyTable({
                   : 'Address not assigned';
                 const cleanZip = sanitizeAuthoritativeZip(prop.zip);
                 const schoolOpt = getSchoolDistrictOption(snap?.schoolDistrictCode);
+                const isUnimprovedLot =
+                  !(prop.squareFeet && prop.squareFeet > 0) &&
+                  !(prop.yearBuilt && prop.yearBuilt > 0) &&
+                  prop.propertyType !== 'CONDOMINIUM';
 
                 const hasAnySignal =
                   Boolean(prop.codeEnforcementSummary?.primaryBadge) ||
@@ -348,6 +353,13 @@ export function PropertyTable({
                         )}
                       </div>
 
+                      <div className="pt-0.5">
+                        <SignalScorePill
+                          summary={prop.opportunityScoreSummary}
+                          compact
+                        />
+                      </div>
+
                       {hasAnySignal && (
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                           {prop.codeEnforcementSummary?.primaryBadge && (
@@ -389,6 +401,11 @@ export function PropertyTable({
                         <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200 text-[11px] font-medium whitespace-nowrap">
                           {formatDisplayPropertyType(prop.propertyType)}
                         </span>
+                        {isUnimprovedLot && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-stone-100 text-stone-700 border border-stone-200 text-[10px] font-medium whitespace-nowrap">
+                            Unimproved Lot
+                          </span>
+                        )}
                         {prop.countyClass && (
                           <span className="text-[11px] text-slate-500 font-mono whitespace-nowrap">
                             Class {prop.countyClass}
@@ -512,6 +529,10 @@ export function PropertyTable({
             : 'Address not assigned';
           const cleanZip = sanitizeAuthoritativeZip(prop.zip);
           const schoolOpt = getSchoolDistrictOption(snap?.schoolDistrictCode);
+          const isUnimprovedLot =
+            !(prop.squareFeet && prop.squareFeet > 0) &&
+            !(prop.yearBuilt && prop.yearBuilt > 0) &&
+            prop.propertyType !== 'CONDOMINIUM';
 
           const hasAnySignal =
             Boolean(prop.codeEnforcementSummary?.primaryBadge) ||
@@ -559,6 +580,13 @@ export function PropertyTable({
                       {schoolOpt.shortLabel}
                     </span>
                   )}
+                </div>
+
+                <div className="pt-0.5">
+                  <SignalScorePill
+                    summary={prop.opportunityScoreSummary}
+                    compact
+                  />
                 </div>
 
                 {hasAnySignal && (
@@ -624,7 +652,9 @@ export function PropertyTable({
                         {prop.squareFeet.toLocaleString()}&nbsp;sq&nbsp;ft
                       </span>
                     ) : (
-                      <span className="text-slate-500">No building</span>
+                      <span className="text-slate-500">
+                        {isUnimprovedLot ? 'Unimproved lot (no building)' : 'No building'}
+                      </span>
                     )}
                     {prop.yearBuilt ? (
                       <span className="text-slate-600"> · {prop.yearBuilt}</span>

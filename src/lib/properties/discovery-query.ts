@@ -18,12 +18,14 @@ import {
   DISCOVERY_SORT_OPTIONS,
   MAX_ASSESSED_FILTER_DOLLARS,
   OMAHA_SCHOOL_DISTRICTS,
+  SCORE_TIER_FILTER_OPTIONS,
   TRANSFER_TENURE_PRESETS,
   parseAssessedValueBound,
   parseIsoCalendarDate,
   sanitizeAuthoritativeZip,
   sanitizeOutOfStateStatus,
   sanitizeSchoolDistrictCode,
+  sanitizeScoreTierFilter,
   sanitizeSortOption,
   sanitizeTenureYears,
 } from '@/lib/properties/discovery-constants';
@@ -145,6 +147,7 @@ export function extractDiscoveryParamsFromSearchParams(
     transferredAfter: get('transferredAfter'),
     transferredBefore: get('transferredBefore'),
     minTransferTenureYears: get('minTransferTenureYears'),
+    scoreTier: get('scoreTier'),
     sortBy: get('sortBy'),
   };
 }
@@ -278,6 +281,19 @@ export function parseDiscoveryFilterParams(
       const presets = TRANSFER_TENURE_PRESETS.map((p) => p.years).join(', ');
       throw new ResearchValidationError(
         `Invalid minTransferTenureYears. Allowed presets: ${presets}.`
+      );
+    }
+  }
+
+  // Signal score tier filter (excludes non-investable/unscored parcels when active)
+  if (params.scoreTier !== undefined && params.scoreTier.trim() !== '') {
+    const validScoreTier = sanitizeScoreTierFilter(params.scoreTier);
+    if (validScoreTier) {
+      filters.scoreTier = validScoreTier;
+    } else if (strict) {
+      const allowed = SCORE_TIER_FILTER_OPTIONS.map((o) => o.value).join(', ');
+      throw new ResearchValidationError(
+        `Invalid scoreTier. Allowed values: ${allowed}.`
       );
     }
   }

@@ -110,8 +110,64 @@ export function sanitizeOutOfStateStatus(
   return VALID_OUT_OF_STATE_VALUES.has(trimmed) ? trimmed : undefined;
 }
 
+export type ScoreTierFilterValue = 'HIGH' | 'MODERATE_PLUS' | 'MILD_PLUS';
+
+/**
+ * Calibrated Stage 20b.4 Phase 2B score-tier minimums (v2.0.0).
+ * Kept in sync with SCORING_CONFIG_V2.tiers (verified by offline regression tests).
+ */
+export const SCORE_TIER_MIN_SCORES: Readonly<Record<ScoreTierFilterValue, number>> = {
+  HIGH: 50,
+  MODERATE_PLUS: 30,
+  MILD_PLUS: 15,
+} as const;
+
+export const SCORE_TIER_FILTER_OPTIONS: ReadonlyArray<{
+  value: ScoreTierFilterValue;
+  label: string;
+  shortLabel: string;
+  minScore: number;
+}> = [
+  { value: 'HIGH', label: 'High Signals (50+)', shortLabel: 'High (50+)', minScore: 50 },
+  {
+    value: 'MODERATE_PLUS',
+    label: 'Moderate or Higher (30+)',
+    shortLabel: 'Moderate+ (30+)',
+    minScore: 30,
+  },
+  {
+    value: 'MILD_PLUS',
+    label: 'Mild or Higher (15+)',
+    shortLabel: 'Mild+ (15+)',
+    minScore: 15,
+  },
+] as const;
+
+const VALID_SCORE_TIER_VALUES = new Set<ScoreTierFilterValue>([
+  'HIGH',
+  'MODERATE_PLUS',
+  'MILD_PLUS',
+]);
+
+export function sanitizeScoreTierFilter(
+  raw: string | null | undefined
+): ScoreTierFilterValue | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().toUpperCase() as ScoreTierFilterValue;
+  return VALID_SCORE_TIER_VALUES.has(trimmed) ? trimmed : undefined;
+}
+
+export function getScoreTierMinScore(tier: ScoreTierFilterValue): number {
+  return SCORE_TIER_MIN_SCORES[tier];
+}
+
+export function getScoreTierFilterOption(tier: ScoreTierFilterValue) {
+  return SCORE_TIER_FILTER_OPTIONS.find((o) => o.value === tier) ?? null;
+}
+
 export type PropertySortOption =
   | 'pin_asc'
+  | 'score_desc'
   | 'assessed_desc'
   | 'assessed_asc'
   | 'transfer_desc'
@@ -121,11 +177,15 @@ export type PropertySortOption =
   | 'address_asc'
   | 'address_desc';
 
+/**
+ * User-selectable directory sort options for /properties.
+ */
 export const DISCOVERY_SORT_OPTIONS: ReadonlyArray<{
   value: PropertySortOption;
   label: string;
 }> = [
   { value: 'pin_asc', label: 'Parcel PIN (Default)' },
+  { value: 'score_desc', label: 'Highest Signal Score' },
   { value: 'assessed_desc', label: 'Assessed Value: High to Low' },
   { value: 'assessed_asc', label: 'Assessed Value: Low to High' },
   { value: 'transfer_desc', label: 'Last Recorded Transfer: Newest' },
@@ -153,6 +213,10 @@ export function isSnapshotBackedSort(sortBy: PropertySortOption): boolean {
     sortBy === 'transfer_desc' ||
     sortBy === 'transfer_asc'
   );
+}
+
+export function isScoreBackedSort(sortBy: PropertySortOption): boolean {
+  return sortBy === 'score_desc';
 }
 
 export const TRANSFER_TENURE_PRESETS: ReadonlyArray<{
