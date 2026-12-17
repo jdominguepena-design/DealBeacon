@@ -1,0 +1,95 @@
+name: DealBeacon CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Validate, Test & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Validate & Generate Prisma Client
+        env:
+          # Non-production placeholder values only — Prisma validate/generate do not connect to a database.
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/dealbeacon_ci?schema=public
+          DIRECT_URL: postgresql://ci:ci@localhost:5432/dealbeacon_ci?schema=public
+        run: |
+          npx prisma validate
+          npx prisma generate
+
+      - name: TypeScript Type Check
+        run: npx tsc --noEmit
+
+      - name: Run 24 Offline Regression Suites
+        env:
+          # Intentionally keep DATABASE_URL and DIRECT_URL unset so offline tests cannot attempt live DB access.
+          BETTER_AUTH_SECRET: ci-placeholder-non-production-secret-minimum-32-chars
+          BETTER_AUTH_URL: http://localhost:3000
+        run: |
+          set -euo pipefail
+          SUITES=(
+            "src/lib/__tests__/api-safeguards.test.ts"
+            "src/lib/__tests__/stage20b1-auth.test.ts"
+            "src/lib/__tests__/stage20b2-research.test.ts"
+            "src/lib/__tests__/stage20b2-ui.test.ts"
+            "src/lib/__tests__/stage20b3-export.test.ts"
+            "src/lib/__tests__/stage20b3-ui.test.ts"
+            "src/lib/code-enforcement/__tests__/property-intelligence-accuracy.test.ts"
+            "src/lib/geo/__tests__/eligibility.test.ts"
+            "src/lib/geo/__tests__/municipal-boundary.test.ts"
+            "src/lib/ingestion/__tests__/ingestion-health.test.ts"
+            "src/lib/ingestion/accela-code-enforcement/__tests__/active-collector.test.ts"
+            "src/lib/ingestion/accela-code-enforcement/__tests__/active-collector-hardening.test.ts"
+            "src/lib/ingestion/accela-code-enforcement/__tests__/active-freshness-backfill.test.ts"
+            "src/lib/ingestion/accela-code-enforcement/__tests__/collector.test.ts"
+            "src/lib/ingestion/accela-code-enforcement/__tests__/dry-run-safeguards.test.ts"
+            "src/lib/ingestion/accela-code-enforcement/__tests__/pin-reconciliation.test.ts"
+            "src/lib/ingestion/douglas-parcel/__tests__/stage19b-accuracy.test.ts"
+            "src/lib/ingestion/douglas-tax-lien/__tests__/douglas-tax-lien.test.ts"
+            "src/lib/ingestion/nebraskamap-parcels/__tests__/nebraskamap-enrichment.test.ts"
+            "src/lib/matching/__tests__/hotline-matcher.test.ts"
+            "src/lib/properties/__tests__/stage20a-discovery.test.ts"
+            "src/lib/scoring/__tests__/opportunity-scoring-v2.test.ts"
+            "src/lib/scoring/__tests__/stage20b4-persistence-repository.test.ts"
+            "src/lib/scoring/__tests__/stage20b4-phase2c2-ui.test.ts"
+          )
+          for suite in "${SUITES[@]}"; do
+            echo "--- Running ${suite} ---"
+            npx tsx "${suite}"
+          done
+          echo "All ${#SUITES[@]} offline regression suites passed."
+
+      - name: Next.js Production Build
+        env:
+          # Safe non-production placeholders for build-time module evaluation only (no live DB connections).
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/dealbeacon_ci?schema=public
+          DIRECT_URL: postgresql://ci:ci@localhost:5432/dealbeacon_ci?schema=public
+          BETTER_AUTH_SECRET: ci-placeholder-non-production-secret-minimum-32-chars
+          BETTER_AUTH_URL: http://localhost:3000
+        run: npm run build
