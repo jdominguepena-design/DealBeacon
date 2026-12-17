@@ -1,0 +1,315 @@
+/**
+ * Shared Stage 20b.5 Map Explorer types and compact public-record DTOs.
+ *
+ * Pure TypeScript (no Prisma runtime or Node server imports) so both API
+ * routes and future client map components share a single strict contract.
+ *
+ * Privacy guarantee: no type in this module may carry private investor data
+ * (saved status, lead status, priority, private notes, or user/session IDs).
+ */
+
+import type { CodeEnforcementPublisherContext } from '@/types';
+import type {
+  PropertyAssessmentSummaryDTO,
+  PropertyCodeEnforcementSummary,
+  PaginationMeta,
+  DisplayOwnerClassification,
+} from '@/lib/repositories/property-repository';
+import type {
+  CompactPropertyScoreSummaryV2,
+  ConfidenceLevelV2,
+  ScoreCategoryV2,
+  ScoreTierV2,
+} from '@/lib/scoring/v2';
+
+/**
+ * Explicit location-quality classification derived strictly from authoritative
+ * coordinate and parcel geometry provenance. Never fabricated.
+ */
+export type LocationQuality =
+  | 'VERIFIED_PARCEL_GEOMETRY'
+  | 'AUTHORITATIVE_ADDRESS_POINT'
+  | 'APPROXIMATE_GEOCODE'
+  | 'LOCATION_UNAVAILABLE';
+
+export type MappableLocationQuality = Exclude<LocationQuality, 'LOCATION_UNAVAILABLE'>;
+
+/**
+ * Six-state accessible map marker classification strictly mirroring
+ * Opportunity Scoring Engine v2 (zero independent scoring rules).
+ */
+export type MapScoreState =
+  | 'HIGH'
+  | 'MODERATE'
+  | 'MILD'
+  | 'LOW'
+  | 'NOT_RANKED'
+  | 'UNAVAILABLE';
+
+export type MapScoreConfidenceFilter = 'HIGH' | 'MEDIUM' | 'LOW';
+export type MapScoreFreshnessFilter = 'FRESH' | 'STALE_CAPPED';
+export type MapQueryMode = 'auto' | 'clusters' | 'points';
+
+export interface MapBoundingBox {
+  west: number;
+  south: number;
+  east: number;
+  north: number;
+}
+
+export interface PropertyLocationClassification {
+  isMappable: boolean;
+  locationQuality: LocationQuality;
+  latitude: number | null;
+  longitude: number | null;
+  /** Canonical 6-decimal "lat,lon" key for exact stacked-parcel grouping */
+  coordinateKey: string | null;
+  hasParcelGeometry: boolean;
+}
+
+/**
+ * Compact map marker DTO for individual eligible Omaha parcels.
+ * Omits full `scoreBreakdownJson`, full parcel polygon geometry, and all private investor data.
+ */
+export interface MapPropertyPointDTO {
+  id: string;
+  parcelId: string;
+  address: string;
+  hasAuthoritativeAddress: boolean;
+  zip: string | null;
+  propertyType: string;
+  latitude: number;
+  longitude: number;
+  coordinateKey: string;
+  /** True count of matching properties in the current scope sharing this exact coordinateKey */
+  stackCount: number;
+  locationQuality: MappableLocationQuality;
+  hasParcelGeometry: boolean;
+  scoreState: MapScoreState;
+  /** 0..100 when scoreState is HIGH/MODERATE/MILD/LOW; null for NOT_RANKED or UNAVAILABLE */
+  opportunityScore: number | null;
+  scoreTier: ScoreTierV2 | null;
+  scoreTierLabel: string | null;
+  dataConfidence: ConfidenceLevelV2 | null;
+  cappedByFreshness: boolean;
+  totalAssessedValue: number | null;
+  hasActiveCodeCase: boolean;
+  hasTaxSaleRecord: boolean;
+  hasUnverifiedConditionComplaint: boolean;
+}
+
+/**
+ * Explicit stacked-coordinate summary preserving every distinct parcel sharing
+ * identical coordinates (e.g., condominiums, townhomes, multi-parcel buildings)
+ * without fabricating jittered coordinates.
+ */
+export interface MapCoordinateStackDTO {
+  coordinateKey: string;
+  latitude: number;
+  longitude: number;
+  /** Total matching parcels in scope at this exact coordinate (may exceed loaded sample) */
+  totalCount: number;
+  loadedCount: number;
+  primaryAddress: string;
+  highestScoreState: MapScoreState;
+  highestOpportunityScore: number | null;
+  samplePropertyIds: string[];
+  sampleParcelIds: string[];
+}
+
+/**
+ * Server-side grid cluster DTO returned when zoomed out or when viewport density
+ * exceeds the bounded point marker cap.
+ * Invariant: SUM(cluster.count) === summary.mappableCount across all clusters.
+ */
+export interface MapClusterDTO {
+  clusterId: string;
+  count: number;
+  centroidLat: number;
+  centroidLon: number;
+  bounds: MapBoundingBox;
+  /** Verified v2 eligible counts by score tier */
+  highCount: number;
+  moderateCount: number;
+  mildCount: number;
+  /** Remaining mappable parcels in this cluster (low 0-14, Not Ranked, or Score Unavailable) */
+  otherCount: number;
+  /** Highest fail-closed valid v2 eligible score >= 15 inside this cluster (null if none >= 15) */
+  maxOpportunityScore: number | null;
+}
+
+/**
+ * Compact synced list item for the split-view sidebar.
+ * Mirrors public `/properties` discovery data with zero full JSONB payloads and zero private data.
+ */
+export interface MapListItemDTO {
+  id: string;
+  parcelId: string;
+  address: string;
+  hasAuthoritativeAddress: boolean;
+  city: string;
+  state: string;
+  zip: string | null;
+  propertyType: string;
+  countyClass: string | null;
+  yearBuilt: number | null;
+  squareFeet: number | null;
+  latitude: number | null;
+  longitude: number | null;
+  coordinateKey: string | null;
+  locationQuality: LocationQuality;
+  hasParcelGeometry: boolean;
+  municipalJurisdiction: 'INSIDE_OMAHA';
+  assessorUrl: string | null;
+  treasurerUrl: string | null;
+  hasTaxSaleRecord: boolean;
+  taxSaleYears: string[];
+  hasPropertyConditionComplaint: boolean;
+  codeEnforcementSummary: PropertyCodeEnforcementSummary;
+  assessmentSummary: PropertyAssessmentSummaryDTO | null;
+  opportunityScoreSummary: CompactPropertyScoreSummaryV2;
+  scoreState: MapScoreState;
+  owner: {
+    ownerName: string | null;
+    ownerClassification: DisplayOwnerClassification;
+    isAbsentee: boolean | null;
+    isCorporate: boolean;
+    absenteeStatus: string | null;
+    outOfStateStatus: string | null;
+  } | null;
+}
+
+export interface MapPropertiesResponseDTO {
+  mode: 'clusters' | 'points';
+  viewport: {
+    bbox: MapBoundingBox;
+    zoom: number;
+    searchInBounds: boolean;
+    bboxClamped: boolean;
+    disjointFromOmaha: boolean;
+  };
+  summary: {
+    totalMatching: number;
+    mappableCount: number;
+    unmappableCount: number;
+    returnedPointCount: number;
+    returnedClusterCount: number;
+    truncatedPoints: boolean;
+    pointLimit: number;
+    clusterGridDegrees: number | null;
+  };
+  clusters: MapClusterDTO[];
+  points: MapPropertyPointDTO[];
+  stacks: MapCoordinateStackDTO[];
+  list: {
+    items: MapListItemDTO[];
+    meta: PaginationMeta;
+  };
+  codeEnforcementPublisherContext: CodeEnforcementPublisherContext | null;
+  provenance: {
+    jurisdiction: 'INSIDE_OMAHA';
+    scoringVersion: string;
+    publicDataOnly: true;
+    disclaimers: string[];
+  };
+}
+
+export interface MapPreviewFactorDTO {
+  ruleId: string;
+  category: ScoreCategoryV2;
+  label: string;
+  points: number;
+  description: string;
+  sourceName: string;
+  evidenceId: string | null;
+  authoritativeEventDate: string | null;
+}
+
+export interface MapStackedParcelSiblingDTO {
+  id: string;
+  parcelId: string;
+  address: string;
+  hasAuthoritativeAddress: boolean;
+  propertyType: string;
+  scoreState: MapScoreState;
+  opportunityScore: number | null;
+  scoreTier: ScoreTierV2 | null;
+  totalAssessedValue: number | null;
+  hasActiveCodeCase: boolean;
+  hasTaxSaleRecord: boolean;
+}
+
+export interface MapPropertyImageryPlaceholderDTO {
+  status: 'UNAVAILABLE';
+  provider: 'NONE';
+  imageKind: null;
+  url: null;
+  attributionText: null;
+  disclaimerText: string;
+}
+
+/**
+ * Public-data-only preview DTO returned by `GET /api/map/preview/[id]`.
+ * Strictly excludes all private investor records (saved state, notes, lead status).
+ */
+export interface MapPropertyPreviewDTO {
+  id: string;
+  parcelId: string;
+  address: string;
+  hasAuthoritativeAddress: boolean;
+  city: string;
+  state: string;
+  zip: string | null;
+  propertyType: string;
+  countyClass: string | null;
+  yearBuilt: number | null;
+  squareFeet: number | null;
+  lotSizeSqFt: number | null;
+  municipalJurisdiction: 'INSIDE_OMAHA';
+  assessorUrl: string | null;
+  treasurerUrl: string | null;
+  location: PropertyLocationClassification;
+  scoreState: MapScoreState;
+  opportunityScoreSummary: CompactPropertyScoreSummaryV2;
+  scoreExplanation: {
+    topFactors: MapPreviewFactorDTO[];
+    eligibilityReasons: string[];
+    excludedSignalCount: number;
+    limitations: string[];
+  };
+  signals: {
+    codeEnforcementSummary: PropertyCodeEnforcementSummary;
+    hasTaxSaleRecord: boolean;
+    taxSaleYears: string[];
+    latestTaxSaleObservedAt: string | null;
+    taxSaleDisclaimer: string | null;
+    unverifiedConditionComplaintCount: number;
+    unverifiedComplaintDisclaimer: string;
+  };
+  assessmentSummary: PropertyAssessmentSummaryDTO | null;
+  owner: {
+    ownerName: string | null;
+    ownerClassification: DisplayOwnerClassification;
+    isAbsentee: boolean | null;
+    isCorporate: boolean;
+    absenteeStatus: string | null;
+    outOfStateStatus: string | null;
+  } | null;
+  stack: {
+    coordinateKey: string | null;
+    totalParcelsAtCoordinate: number;
+    hasMultipleParcels: boolean;
+    siblings?: {
+      items: MapStackedParcelSiblingDTO[];
+      meta: PaginationMeta;
+    };
+  };
+  imagery: MapPropertyImageryPlaceholderDTO;
+  codeEnforcementPublisherContext: CodeEnforcementPublisherContext | null;
+  provenance: {
+    sourceName: string | null;
+    sourceRecordId: string | null;
+    ingestedAt: string | null;
+    publicDataOnly: true;
+  };
+}

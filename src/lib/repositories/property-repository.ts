@@ -1241,7 +1241,7 @@ export async function loadLatestAssessmentSnapshotsForIdsSafe(
  * Parameterized SQL EXISTS fragment mirroring buildConditionComplaintPrismaWhere() 1:1.
  * Used strictly in snapshot-backed cross-relation sorting when combining 311 filters.
  */
-function buildConditionComplaintSqlCondition(): Prisma.Sql {
+export function buildConditionComplaintSqlCondition(): Prisma.Sql {
   const disputedIds = Array.from(DISPUTED_HOTLINE_REQUEST_IDS);
   return Prisma.sql`(
     (hr."requestId" IS NULL OR hr."requestId" NOT IN (${Prisma.join(disputedIds)}))
@@ -1586,7 +1586,7 @@ export function buildSnapshotSortSqlQueries(
  * ranking-eligible v2 score whose scalar `opportunityScore` matches its JSON breakdown.
  * Never throws a cast error on corrupted JSON payloads and preserves PostgreSQL index-order scans.
  */
-function buildValidScoredV2SqlCondition(): Prisma.Sql {
+export function buildValidScoredV2SqlCondition(): Prisma.Sql {
   return Prisma.sql`(
     p."lastScoredAt" IS NOT NULL
     AND p."opportunityScore" >= 0
@@ -1604,7 +1604,7 @@ function buildValidScoredV2SqlCondition(): Prisma.Sql {
  * Exact NULL-safe complement of `buildValidScoredV2SqlCondition()` capturing unscored,
  * excluded/non-investable, corrupted, or version-mismatched properties.
  */
-function buildInvalidOrExcludedScoreSqlCondition(): Prisma.Sql {
+export function buildInvalidOrExcludedScoreSqlCondition(): Prisma.Sql {
   return Prisma.sql`NOT COALESCE(${buildValidScoredV2SqlCondition()}, false)`;
 }
 
