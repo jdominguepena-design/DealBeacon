@@ -6,6 +6,18 @@ export {
   evaluateParcelRankingEligibility,
   filterAndDeduplicateCodeViolations,
 } from './engine';
+export {
+  buildPropertyScorePersistenceRow,
+  hydratePersistedScoreV2,
+  PERSISTED_SCORE_SCHEMA_VERSION_V2,
+  serializeScoreBreakdownV2,
+} from './persistence';
+export type {
+  HydratedPropertyScoreV2,
+  PersistedScoreBreakdownV2,
+  PropertyScorePersistenceRow,
+  UnscoredReasonV2,
+} from './persistence';
 export type {
   CategoryTotalsV2,
   CompletenessAssessmentV2,

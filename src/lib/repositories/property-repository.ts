@@ -31,16 +31,26 @@ import {
 import {
   OutOfStateFilterValue,
   PropertySortOption,
+  ScoreTierFilterValue,
   excludesZeroAssessedByDefault,
+  getScoreTierMinScore,
+  isScoreBackedSort,
   isSnapshotBackedSort,
   parseAssessedValueBound,
   resolveEffectiveTransferBounds,
   sanitizeAuthoritativeZip,
   sanitizeOutOfStateStatus,
   sanitizeSchoolDistrictCode,
+  sanitizeScoreTierFilter,
   sanitizeSortOption,
   sanitizeTenureYears,
 } from '../properties/discovery-constants';
+import {
+  hydratePersistedScoreV2,
+  PERSISTED_SCORE_SCHEMA_VERSION_V2,
+  SCORING_CONFIG_V2,
+  type HydratedPropertyScoreV2,
+} from '../scoring/v2';
 
 export { DISPUTED_HOTLINE_REQUEST_IDS, type HotlineInvestorRelevance };
 export type {
@@ -48,6 +58,8 @@ export type {
   PropertyAssessmentTransferDTO,
   PropertySortOption,
   OutOfStateFilterValue,
+  ScoreTierFilterValue,
+  HydratedPropertyScoreV2,
 };
 
 export type AssessmentSnapshotAvailability =
@@ -97,6 +109,7 @@ export interface EligiblePropertyFilterParams {
   transferredAfter?: string;               // ISO YYYY-MM-DD lower bound (transferDateStatus === 'VALID' only)
   transferredBefore?: string;              // ISO YYYY-MM-DD upper bound (transferDateStatus === 'VALID' only)
   minTransferTenureYears?: number;         // Est. years since last valid recorded transfer (5 | 10 | 15 | 20 | 30)
+  scoreTier?: ScoreTierFilterValue;        // Stage 20b.4 Phase 2C.1: HIGH (50+) | MODERATE_PLUS (30+) | MILD_PLUS (15+)
   sortBy?: PropertySortOption;             // User-selectable deterministic ordering
   /** Optional deterministic UTC YYYY-MM-DD reference date for tenure cutoff evaluation */
   referenceDateIso?: string;
@@ -223,6 +236,8 @@ export interface RealPropertySummaryDTO {
   hasPropertyConditionComplaint: boolean;
   codeEnforcementSummary: PropertyCodeEnforcementSummary;
   assessmentSummary: PropertyAssessmentSummaryDTO | null;
+  /** Fail-closed hydrated v2 opportunity score summary (UI display disabled during Phase 2C.1) */
+  opportunityScoreSummary?: HydratedPropertyScoreV2;
   owner: {
     ownerName: string | null;
     ownerClassification: DisplayOwnerClassification;
@@ -867,6 +882,36 @@ export function buildPrismaWhere(filters?: EligiblePropertyFilterParams): Prisma
     andConditions.push(...codeConditions);
   }
 
+  // Stage 20b.4 Phase 2C.1: Fail-closed v2 score-tier filter
+  // Strictly requires valid v2 persisted breakdown and ELIGIBLE ranking status so unscored,
+  // legacy, version-mismatched, and non-investable parcels never match investor score tiers.
+  const validScoreTier = sanitizeScoreTierFilter(filters.scoreTier);
+  if (validScoreTier) {
+    const minScore = getScoreTierMinScore(validScoreTier);
+    andConditions.push(
+      { opportunityScore: { gte: minScore } },
+      { lastScoredAt: { not: null } },
+      {
+        scoreBreakdownJson: {
+          path: ['schemaVersion'],
+          equals: PERSISTED_SCORE_SCHEMA_VERSION_V2,
+        },
+      },
+      {
+        scoreBreakdownJson: {
+          path: ['scoreVersion'],
+          equals: SCORING_CONFIG_V2.scoreVersion,
+        },
+      },
+      {
+        scoreBreakdownJson: {
+          path: ['eligibilityStatus'],
+          equals: 'ELIGIBLE',
+        },
+      }
+    );
+  }
+
   if (andConditions.length > 0) {
     where.AND = andConditions;
   }
@@ -926,6 +971,13 @@ function mapToSummaryDTO(
     { publisherContext }
   );
 
+  const opportunityScoreSummary = hydratePersistedScoreV2({
+    opportunityScore: record.opportunityScore,
+    dataConfidence: record.dataConfidence,
+    scoreBreakdownJson: record.scoreBreakdownJson,
+    lastScoredAt: record.lastScoredAt,
+  });
+
   return {
     id: record.id,
     parcelId: record.parcelId, // Strict preservation of leading zeros
@@ -957,6 +1009,7 @@ function mapToSummaryDTO(
     hasPropertyConditionComplaint,
     codeEnforcementSummary,
     assessmentSummary,
+    opportunityScoreSummary,
     owner: primaryOwner
       ? {
           ownerName: primaryOwner.ownerName ?? null,
@@ -1028,6 +1081,10 @@ function buildPropertySummarySelect() {
     municipalJurisdiction: true,
     assessorUrl: true,
     treasurerUrl: true,
+    opportunityScore: true,
+    dataConfidence: true,
+    scoreBreakdownJson: true,
+    lastScoredAt: true,
     taxLienRecords: {
       where: { matchStatus: 'MATCHED_TO_CANONICAL_PROPERTY' },
       orderBy: [
@@ -1089,6 +1146,8 @@ export function buildPropertyNativeOrderBy(
   sortBy: PropertySortOption
 ): Prisma.PropertyOrderByWithRelationInput[] {
   switch (sortBy) {
+    case 'score_desc':
+      return [{ opportunityScore: 'desc' }, { parcelId: 'asc' }, { id: 'asc' }];
     case 'year_built_desc':
       return [{ yearBuilt: { sort: 'desc', nulls: 'last' } }, { parcelId: 'asc' }, { id: 'asc' }];
     case 'year_built_asc':
@@ -1446,9 +1505,29 @@ export function buildSnapshotSortSqlQueries(
         Prisma.sql`NOT EXISTS (SELECT 1 FROM "code_violations" cv WHERE cv."propertyId" = p."id" AND cv."matchStatus" NOT IN (${quarantinedMatchStatusesSql}) AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED' AND cv."hasDemoOrder" = true AND cv."enforcementStage" NOT IN (${closedStagesSql}))`
       );
     }
+
+    // Stage 20b.4 Phase 2C.1: Fail-closed v2 score-tier filter (exact parity with buildPrismaWhere)
+    const validScoreTier = sanitizeScoreTierFilter(filters.scoreTier);
+    if (validScoreTier) {
+      const minScore = getScoreTierMinScore(validScoreTier);
+      whereClauses.push(Prisma.sql`p."opportunityScore" >= ${minScore}`);
+      whereClauses.push(Prisma.sql`p."lastScoredAt" IS NOT NULL`);
+      whereClauses.push(
+        Prisma.sql`(p."scoreBreakdownJson"->>'schemaVersion') = ${String(PERSISTED_SCORE_SCHEMA_VERSION_V2)}`
+      );
+      whereClauses.push(
+        Prisma.sql`(p."scoreBreakdownJson"->>'scoreVersion') = ${SCORING_CONFIG_V2.scoreVersion}`
+      );
+      whereClauses.push(
+        Prisma.sql`(p."scoreBreakdownJson"->>'eligibilityStatus') = 'ELIGIBLE'`
+      );
+    }
   }
 
-  const joinClause = snapshotFiltersActive
+  const needsSnapshotJoin = snapshotFiltersActive || isSnapshotBackedSort(sortBy);
+  const joinClause = !needsSnapshotJoin
+    ? Prisma.empty
+    : snapshotFiltersActive
     ? Prisma.sql`INNER JOIN "parcel_assessment_snapshots" s ON s."propertyId" = p."id" AND s."isLatest" = true`
     : Prisma.sql`LEFT JOIN "parcel_assessment_snapshots" s ON s."propertyId" = p."id" AND s."isLatest" = true`;
 
@@ -1456,6 +1535,9 @@ export function buildSnapshotSortSqlQueries(
 
   let orderBySql: Prisma.Sql;
   switch (sortBy) {
+    case 'score_desc':
+      orderBySql = Prisma.sql`CASE WHEN p."lastScoredAt" IS NOT NULL AND (p."scoreBreakdownJson"->>'schemaVersion') = ${String(PERSISTED_SCORE_SCHEMA_VERSION_V2)} AND (p."scoreBreakdownJson"->>'scoreVersion') = ${SCORING_CONFIG_V2.scoreVersion} AND (p."scoreBreakdownJson"->>'eligibilityStatus') = 'ELIGIBLE' THEN p."opportunityScore" ELSE -1 END DESC, p."parcelId" ASC, p."id" ASC`;
+      break;
     case 'assessed_desc':
       orderBySql = Prisma.sql`s."totalAssessedValue" DESC NULLS LAST, p."parcelId" ASC, p."id" ASC`;
       break;
@@ -1511,8 +1593,8 @@ export async function listEligibleProperties(
   const sortBy = sanitizeSortOption(filters?.sortBy);
   const summarySelect = buildPropertySummarySelect();
 
-  // Path A: Snapshot-backed cross-relation sorting via parameterized two-step ID-page + hydration
-  if (isSnapshotBackedSort(sortBy) && typeof db.$queryRaw === 'function') {
+  // Path A: Snapshot-backed or score-backed sorting via parameterized two-step ID-page + hydration
+  if ((isSnapshotBackedSort(sortBy) || isScoreBackedSort(sortBy)) && typeof db.$queryRaw === 'function') {
     const { countSql, idsSql } = buildSnapshotSortSqlQueries(filters, sortBy, {
       skip,
       pageSize,
@@ -1689,8 +1771,8 @@ export async function listEligiblePropertiesForExport(
   const sortBy = sanitizeSortOption(filters?.sortBy);
   const summarySelect = buildPropertySummarySelect();
 
-  // Path A: Snapshot-backed cross-relation sorting via parameterized two-step ID query + hydration
-  if (isSnapshotBackedSort(sortBy) && typeof db.$queryRaw === 'function') {
+  // Path A: Snapshot-backed or score-backed sorting via parameterized two-step ID query + hydration
+  if ((isSnapshotBackedSort(sortBy) || isScoreBackedSort(sortBy)) && typeof db.$queryRaw === 'function') {
     const { countSql, idsSql } = buildSnapshotSortSqlQueries(filters, sortBy, {
       skip: 0,
       pageSize: limit,
@@ -2134,6 +2216,10 @@ export async function getEligiblePropertyById(
         municipalJurisdiction: true,
         assessorUrl: true,
         treasurerUrl: true,
+        opportunityScore: true,
+        dataConfidence: true,
+        scoreBreakdownJson: true,
+        lastScoredAt: true,
         ownershipRecords: {
           take: 1,
           select: {
@@ -2372,6 +2458,10 @@ export async function getEligiblePropertyByPin(
         municipalJurisdiction: true,
         assessorUrl: true,
         treasurerUrl: true,
+        opportunityScore: true,
+        dataConfidence: true,
+        scoreBreakdownJson: true,
+        lastScoredAt: true,
         ownershipRecords: {
           take: 1,
           select: {
