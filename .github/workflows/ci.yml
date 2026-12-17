@@ -46,9 +46,12 @@ jobs:
       - name: TypeScript Type Check
         run: npx tsc --noEmit
 
-      - name: Run 24 Offline Regression Suites
+      - name: Run 22 Offline Regression Suites
         env:
           # Intentionally keep DATABASE_URL and DIRECT_URL unset so offline tests cannot attempt live DB access.
+          # Legacy live-DB tests (property-repository.test.ts, hotline-review-workspace.test.ts) and
+          # live external-HTTP Accela tests (active-collector.test.ts, dry-run-safeguards.test.ts)
+          # remain in the repository for separate integration testing and are excluded from offline CI.
           BETTER_AUTH_SECRET: ci-placeholder-non-production-secret-minimum-32-chars
           BETTER_AUTH_URL: http://localhost:3000
         run: |
@@ -64,11 +67,9 @@ jobs:
             "src/lib/geo/__tests__/eligibility.test.ts"
             "src/lib/geo/__tests__/municipal-boundary.test.ts"
             "src/lib/ingestion/__tests__/ingestion-health.test.ts"
-            "src/lib/ingestion/accela-code-enforcement/__tests__/active-collector.test.ts"
             "src/lib/ingestion/accela-code-enforcement/__tests__/active-collector-hardening.test.ts"
             "src/lib/ingestion/accela-code-enforcement/__tests__/active-freshness-backfill.test.ts"
             "src/lib/ingestion/accela-code-enforcement/__tests__/collector.test.ts"
-            "src/lib/ingestion/accela-code-enforcement/__tests__/dry-run-safeguards.test.ts"
             "src/lib/ingestion/accela-code-enforcement/__tests__/pin-reconciliation.test.ts"
             "src/lib/ingestion/douglas-parcel/__tests__/stage19b-accuracy.test.ts"
             "src/lib/ingestion/douglas-tax-lien/__tests__/douglas-tax-lien.test.ts"
