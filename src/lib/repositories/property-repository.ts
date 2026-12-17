@@ -49,6 +49,8 @@ import {
   hydratePersistedScoreV2,
   PERSISTED_SCORE_SCHEMA_VERSION_V2,
   SCORING_CONFIG_V2,
+  toCompactPropertyScoreSummaryV2,
+  type CompactPropertyScoreSummaryV2,
   type HydratedPropertyScoreV2,
 } from '../scoring/v2';
 
@@ -59,6 +61,7 @@ export type {
   PropertySortOption,
   OutOfStateFilterValue,
   ScoreTierFilterValue,
+  CompactPropertyScoreSummaryV2,
   HydratedPropertyScoreV2,
 };
 
@@ -236,8 +239,8 @@ export interface RealPropertySummaryDTO {
   hasPropertyConditionComplaint: boolean;
   codeEnforcementSummary: PropertyCodeEnforcementSummary;
   assessmentSummary: PropertyAssessmentSummaryDTO | null;
-  /** Fail-closed hydrated v2 opportunity score summary (UI display disabled during Phase 2C.1) */
-  opportunityScoreSummary?: HydratedPropertyScoreV2;
+  /** Compact fail-closed v2 opportunity score summary for directory & list views (omits full evidence breakdown) */
+  opportunityScoreSummary?: CompactPropertyScoreSummaryV2;
   owner: {
     ownerName: string | null;
     ownerClassification: DisplayOwnerClassification;
@@ -295,7 +298,10 @@ export interface PropertyTaxLienDTO {
 /**
  * Clean, safe DTO for real property detail view.
  */
-export interface RealPropertyDetailDTO extends RealPropertySummaryDTO {
+export interface RealPropertyDetailDTO
+  extends Omit<RealPropertySummaryDTO, 'opportunityScoreSummary'> {
+  /** Full fail-closed hydrated v2 opportunity score with itemized evidence and excluded records */
+  opportunityScoreSummary?: HydratedPropertyScoreV2;
   legalDescription: string | null;
   dcaAccountType: string | null;
   geometryGeoJson: any | null;
@@ -971,12 +977,14 @@ function mapToSummaryDTO(
     { publisherContext }
   );
 
-  const opportunityScoreSummary = hydratePersistedScoreV2({
-    opportunityScore: record.opportunityScore,
-    dataConfidence: record.dataConfidence,
-    scoreBreakdownJson: record.scoreBreakdownJson,
-    lastScoredAt: record.lastScoredAt,
-  });
+  const opportunityScoreSummary = toCompactPropertyScoreSummaryV2(
+    hydratePersistedScoreV2({
+      opportunityScore: record.opportunityScore,
+      dataConfidence: record.dataConfidence,
+      scoreBreakdownJson: record.scoreBreakdownJson,
+      lastScoredAt: record.lastScoredAt,
+    })
+  );
 
   return {
     id: record.id,
@@ -2592,8 +2600,16 @@ export async function getEligiblePropertyById(
   const { assessmentTransfer, assessmentSnapshotStatus } =
     await loadLatestAssessmentSnapshotSafe(db, record.id);
 
+  const fullOpportunityScoreSummary = hydratePersistedScoreV2({
+    opportunityScore: record.opportunityScore,
+    dataConfidence: record.dataConfidence,
+    scoreBreakdownJson: record.scoreBreakdownJson,
+    lastScoredAt: record.lastScoredAt,
+  });
+
   return {
     ...summary,
+    opportunityScoreSummary: fullOpportunityScoreSummary,
     legalDescription: record.legalDescription ?? null,
     dcaAccountType: record.dcaAccountType ?? null,
     geometryGeoJson: null,
@@ -2834,8 +2850,16 @@ export async function getEligiblePropertyByPin(
   const { assessmentTransfer, assessmentSnapshotStatus } =
     await loadLatestAssessmentSnapshotSafe(db, record.id);
 
+  const fullOpportunityScoreSummary = hydratePersistedScoreV2({
+    opportunityScore: record.opportunityScore,
+    dataConfidence: record.dataConfidence,
+    scoreBreakdownJson: record.scoreBreakdownJson,
+    lastScoredAt: record.lastScoredAt,
+  });
+
   return {
     ...summary,
+    opportunityScoreSummary: fullOpportunityScoreSummary,
     legalDescription: record.legalDescription ?? null,
     dcaAccountType: record.dcaAccountType ?? null,
     geometryGeoJson: null,

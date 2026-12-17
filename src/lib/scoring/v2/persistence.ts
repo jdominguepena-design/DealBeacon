@@ -5,6 +5,7 @@ import type {
   ConfidenceAssessmentV2,
   ConfidenceLevelV2,
   ExcludedSignalV2,
+  FreshnessCapReasonV2,
   OpportunityScoreV2Result,
   ScoreBreakdownV2,
   ScoreFactorV2,
@@ -108,6 +109,95 @@ export type HydratedPropertyScoreV2 =
       breakdown: ScoreBreakdownV2;
       lastScoredAt: string;
     };
+
+export type CompactPropertyScoreSummaryV2 =
+  | {
+      status: 'UNSCORED';
+      reason: UnscoredReasonV2;
+      score: null;
+      tier: null;
+      tierLabel: null;
+      dataConfidence: null;
+      cappedByFreshness: false;
+      completenessScore: null;
+      lastScoredAt: string | null;
+    }
+  | {
+      status: 'EXCLUDED_NON_INVESTABLE' | 'EXCLUDED_OUTSIDE_OMAHA';
+      score: null;
+      tier: 'EXCLUDED_NON_INVESTABLE' | 'EXCLUDED_OUTSIDE_OMAHA';
+      tierLabel: string;
+      dataConfidence: 'NOT_APPLICABLE';
+      cappedByFreshness: false;
+      completenessScore: null;
+      scoreVersion: string;
+      lastScoredAt: string;
+    }
+  | {
+      status: 'SCORED';
+      score: number;
+      tier: ScoreTierV2;
+      tierLabel: string;
+      dataConfidence: ConfidenceLevelV2;
+      cappedByFreshness: boolean;
+      capReason: FreshnessCapReasonV2 | null;
+      completenessScore: number | null;
+      activeCodePublisherUpdatedAt: string | null;
+      scoreVersion: string;
+      lastScoredAt: string;
+    };
+
+/**
+ * Projects a fail-closed hydrated v2 score into a compact summary DTO for dense
+ * directory and saved-list views, omitting full `factors`, `excludedSignals`,
+ * `limitations`, and `disclaimer` payloads from RSC serialization.
+ */
+export function toCompactPropertyScoreSummaryV2(
+  hydrated: HydratedPropertyScoreV2
+): CompactPropertyScoreSummaryV2 {
+  if (hydrated.status === 'UNSCORED') {
+    return {
+      status: 'UNSCORED',
+      reason: hydrated.reason,
+      score: null,
+      tier: null,
+      tierLabel: null,
+      dataConfidence: null,
+      cappedByFreshness: false,
+      completenessScore: null,
+      lastScoredAt: hydrated.lastScoredAt,
+    };
+  }
+
+  if (hydrated.status !== 'SCORED') {
+    return {
+      status: hydrated.status,
+      score: null,
+      tier: hydrated.tier,
+      tierLabel: hydrated.tierLabel,
+      dataConfidence: 'NOT_APPLICABLE',
+      cappedByFreshness: false,
+      completenessScore: null,
+      scoreVersion: hydrated.breakdown.scoreVersion,
+      lastScoredAt: hydrated.lastScoredAt,
+    };
+  }
+
+  return {
+    status: 'SCORED',
+    score: hydrated.score,
+    tier: hydrated.tier,
+    tierLabel: hydrated.tierLabel,
+    dataConfidence: hydrated.dataConfidence,
+    cappedByFreshness: hydrated.cappedByFreshness,
+    capReason: hydrated.breakdown.confidence.capReason,
+    completenessScore: hydrated.completenessScore,
+    activeCodePublisherUpdatedAt:
+      hydrated.breakdown.confidence.freshness.activeCodePublisherUpdatedAt,
+    scoreVersion: hydrated.breakdown.scoreVersion,
+    lastScoredAt: hydrated.lastScoredAt,
+  };
+}
 
 /**
  * Serializes a full `ScoreBreakdownV2` into its compact, versioned JSON form

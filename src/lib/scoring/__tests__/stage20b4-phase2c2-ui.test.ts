@@ -7,6 +7,7 @@ import {
   calculateOpportunityScoreV2,
   hydratePersistedScoreV2,
   SCORING_CONFIG_V2,
+  toCompactPropertyScoreSummaryV2,
 } from '../v2';
 import { SignalScorePill } from '@/components/scoring/SignalScorePill';
 import { OpportunityScoreCard } from '@/components/detail/OpportunityScoreCard';
@@ -24,7 +25,10 @@ import {
   extractDiscoveryParamsFromSearchParams,
   parseDiscoveryFilterParams,
 } from '@/lib/properties/discovery-query';
-import { listEligibleProperties } from '@/lib/repositories/property-repository';
+import {
+  getEligiblePropertyById,
+  listEligibleProperties,
+} from '@/lib/repositories/property-repository';
 import { listSavedPropertiesForUser } from '@/lib/repositories/investor-research-repository';
 import {
   PUBLIC_PROPERTY_CSV_COLUMNS,
@@ -980,6 +984,172 @@ async function runPhase2C2Tests() {
     passed++;
     console.log(
       '✔ PASS 6: Exhaustive bucketed pagination verified across B0/B1/B2, empty buckets, malformed payloads, tie-breakers, and combined filters'
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // TEST 7: Compact Directory Score DTO (Phase 2C.3) vs Full Detail Breakdown
+  // -------------------------------------------------------------------------
+  {
+    const compactScored = toCompactPropertyScoreSummaryV2(hydratedScored);
+    const compactExcluded = toCompactPropertyScoreSummaryV2(hydratedExcluded);
+    const compactUnscored = toCompactPropertyScoreSummaryV2(hydratedUnscored);
+
+    // 7A. Compact DTO strips full breakdown/evidence payloads while preserving pill metadata
+    assert.equal('breakdown' in compactScored, false, 'Compact scored DTO must omit breakdown');
+    assert.equal('factors' in compactScored, false, 'Compact scored DTO must omit factors');
+    assert.equal('excludedSignals' in compactScored, false, 'Compact scored DTO must omit excludedSignals');
+    assert.equal('disclaimer' in compactScored, false, 'Compact scored DTO must omit disclaimer');
+    assert.equal('breakdown' in compactExcluded, false, 'Compact excluded DTO must omit breakdown');
+    assert.equal('breakdown' in compactUnscored, false, 'Compact unscored DTO must omit breakdown');
+
+    const fullBytes = Buffer.byteLength(JSON.stringify(hydratedScored), 'utf8');
+    const compactBytes = Buffer.byteLength(JSON.stringify(compactScored), 'utf8');
+    assert.ok(
+      compactBytes < fullBytes / 3,
+      `Compact DTO (${compactBytes}B) must be dramatically smaller than full hydrated DTO (${fullBytes}B)`
+    );
+
+    // 7B. SignalScorePill renders byte-for-byte identical HTML for Compact vs Full DTO across all 3 states
+    for (const [fullDto, compactDto, label] of [
+      [hydratedScored, compactScored, 'SCORED'],
+      [hydratedExcluded, compactExcluded, 'EXCLUDED_NON_INVESTABLE'],
+      [hydratedUnscored, compactUnscored, 'UNSCORED'],
+    ] as const) {
+      const fullHtml = renderToStaticMarkup(
+        React.createElement(SignalScorePill, { summary: fullDto, compact: true })
+      );
+      const compactHtml = renderToStaticMarkup(
+        React.createElement(SignalScorePill, { summary: compactDto, compact: true })
+      );
+      assert.equal(
+        compactHtml,
+        fullHtml,
+        `SignalScorePill HTML must be identical between Compact and Full DTO for ${label}`
+      );
+    }
+
+    // 7C. Directory listEligibleProperties() returns compact DTO, while getEligiblePropertyById() preserves full breakdown
+    const posRow = buildPropertyScorePersistenceRow(scoredResult);
+    const mockRow = {
+      id: 'prop-1628010000',
+      parcelId: '1628010000',
+      address: '4114 N 48 ST',
+      hasAuthoritativeAddress: true,
+      city: 'Omaha',
+      state: 'NE',
+      zip: '68104',
+      propertyType: 'RESIDENTIAL',
+      countyClass: 'R',
+      dcaAccountType: 'Residential',
+      yearBuilt: 1925,
+      squareFeet: 1100,
+      lotSizeSqFt: BigInt(5000),
+      condition: null,
+      quality: null,
+      legalDescription: null,
+      latitude: null,
+      longitude: null,
+      municipalJurisdiction: 'INSIDE_OMAHA',
+      assessorUrl: null,
+      treasurerUrl: null,
+      ...posRow,
+      taxLienRecords: [],
+      hotlineReports: [],
+      codeViolations: [],
+      ownershipRecords: [],
+      sourceRecords: [],
+    };
+    const dualMockDb = {
+      property: {
+        count: async () => 1,
+        findMany: async () => [mockRow],
+        findFirst: async () => mockRow,
+      },
+      ingestionRun: { findFirst: async () => null },
+      parcelAssessmentSnapshot: {
+        findMany: async () => [],
+        findFirst: async () => null,
+        count: async () => 0,
+      },
+    } as unknown as PrismaClient;
+
+    const dirRes = await listEligibleProperties({}, { page: 1, pageSize: 25 }, dualMockDb);
+    assert.equal(dirRes.properties.length, 1);
+    assert.equal(dirRes.properties[0].opportunityScoreSummary?.status, 'SCORED');
+    assert.equal(
+      'breakdown' in (dirRes.properties[0].opportunityScoreSummary ?? {}),
+      false,
+      'listEligibleProperties() must return CompactPropertyScoreSummaryV2 without breakdown'
+    );
+
+    const detailRes = await getEligiblePropertyById('prop-1628010000', dualMockDb);
+    assert.ok(detailRes, 'getEligiblePropertyById() must return detail DTO');
+    assert.equal(detailRes.opportunityScoreSummary?.status, 'SCORED');
+    if (detailRes.opportunityScoreSummary?.status === 'SCORED') {
+      assert.ok(detailRes.opportunityScoreSummary.breakdown, 'Detail DTO must preserve full ScoreBreakdownV2');
+      assert.ok(
+        detailRes.opportunityScoreSummary.breakdown.factors.length > 0,
+        'Detail DTO must preserve itemized factors'
+      );
+      assert.ok(
+        detailRes.opportunityScoreSummary.breakdown.excludedSignals.length > 0,
+        'Detail DTO must preserve excludedSignals'
+      );
+      assert.ok(
+        detailRes.opportunityScoreSummary.breakdown.disclaimer.includes('not an appraisal'),
+        'Detail DTO must preserve neutral disclaimer'
+      );
+    }
+
+    // 7D. Saved properties list also strips full breakdown from opportunityScoreSummary
+    const savedMockDb = {
+      savedProperty: {
+        findMany: async (args: any) => {
+          if (args.select?.status && !args.include) return [{ status: 'NEW' }];
+          return [
+            {
+              id: 'sp-compact-1',
+              userId: 'user-compact',
+              propertyId: 'prop-1628010000',
+              status: 'NEW',
+              priority: 'NORMAL',
+              createdAt: REF_DATE,
+              updatedAt: REF_DATE,
+              property: {
+                id: 'prop-1628010000',
+                parcelId: '1628010000',
+                address: '4114 N 48 ST',
+                hasAuthoritativeAddress: true,
+                city: 'Omaha',
+                state: 'NE',
+                zip: '68104',
+                propertyType: 'RESIDENTIAL',
+                yearBuilt: 1925,
+                squareFeet: 1100,
+                ...posRow,
+                ownershipRecords: [],
+              },
+            },
+          ];
+        },
+        count: async () => 1,
+      },
+      parcelAssessmentSnapshot: { findMany: async () => [] },
+      propertyNote: { findMany: async () => [] },
+    } as unknown as PrismaClient;
+
+    const savedRes = await listSavedPropertiesForUser('user-compact', {}, savedMockDb);
+    assert.equal(savedRes.items[0].property.opportunityScoreSummary?.status, 'SCORED');
+    assert.equal(
+      'breakdown' in (savedRes.items[0].property.opportunityScoreSummary ?? {}),
+      false,
+      'listSavedPropertiesForUser() must return CompactPropertyScoreSummaryV2 without breakdown'
+    );
+
+    passed++;
+    console.log(
+      `✔ PASS 7: Compact directory/saved DTO (${compactBytes}B vs ${fullBytes}B full), identical pill HTML, and full detail breakdown verified`
     );
   }
 

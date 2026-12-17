@@ -11,8 +11,10 @@ export {
   hydratePersistedScoreV2,
   PERSISTED_SCORE_SCHEMA_VERSION_V2,
   serializeScoreBreakdownV2,
+  toCompactPropertyScoreSummaryV2,
 } from './persistence';
 export type {
+  CompactPropertyScoreSummaryV2,
   HydratedPropertyScoreV2,
   PersistedScoreBreakdownV2,
   PropertyScorePersistenceRow,

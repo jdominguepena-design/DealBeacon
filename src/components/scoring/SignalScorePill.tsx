@@ -1,10 +1,13 @@
 import React from 'react';
 import { Clock, ShieldAlert } from 'lucide-react';
-import type { HydratedPropertyScoreV2 } from '@/lib/scoring/v2';
+import type {
+  CompactPropertyScoreSummaryV2,
+  HydratedPropertyScoreV2,
+} from '@/lib/scoring/v2';
 import { formatShortDate } from '@/lib/code-enforcement/freshness';
 
 interface SignalScorePillProps {
-  summary?: HydratedPropertyScoreV2 | null;
+  summary?: CompactPropertyScoreSummaryV2 | HydratedPropertyScoreV2 | null;
   /** Compact inline mode for dense directory tables and saved-property lists */
   compact?: boolean;
 }
@@ -82,10 +85,7 @@ export function SignalScorePill({ summary, compact = false }: SignalScorePillPro
     );
   }
 
-  if (
-    summary.status === 'EXCLUDED_NON_INVESTABLE' ||
-    summary.status === 'EXCLUDED_OUTSIDE_OMAHA'
-  ) {
+  if (summary.status !== 'SCORED') {
     const reason =
       summary.status === 'EXCLUDED_NON_INVESTABLE'
         ? 'Not Ranked: Public, tax-exempt, or utility parcel excluded from investor rankings. Full public-record profile remains accessible.'
@@ -104,18 +104,22 @@ export function SignalScorePill({ summary, compact = false }: SignalScorePillPro
 
   const tierStyle = getTierDisplay(summary.tier);
   const confStyle = getConfidenceShortLabel(summary.dataConfidence);
-  const pubDate = formatShortDate(
-    summary.breakdown.confidence.freshness.activeCodePublisherUpdatedAt
-  );
+  const activeCodePublisherUpdatedAt =
+    'breakdown' in summary
+      ? summary.breakdown.confidence.freshness.activeCodePublisherUpdatedAt
+      : summary.activeCodePublisherUpdatedAt;
+  const capReason =
+    'breakdown' in summary ? summary.breakdown.confidence.capReason : summary.capReason;
+  const scoreVersion =
+    'breakdown' in summary ? summary.breakdown.scoreVersion : summary.scoreVersion;
+  const pubDate = formatShortDate(activeCodePublisherUpdatedAt);
   const isStaleCap =
-    summary.cappedByFreshness &&
-    summary.breakdown.confidence.capReason === 'ACTIVE_CODE_PUBLISHER_STALE';
+    summary.cappedByFreshness && capReason === 'ACTIVE_CODE_PUBLISHER_STALE';
   const isHistoricalCap =
-    summary.cappedByFreshness &&
-    summary.breakdown.confidence.capReason === 'HISTORICAL_CODE_EVIDENCE_ONLY';
+    summary.cappedByFreshness && capReason === 'HISTORICAL_CODE_EVIDENCE_ONLY';
 
   const tooltipLines: string[] = [
-    `Opportunity Signal Score: ${summary.score}/100 (${summary.tierLabel}) — Engine v${summary.breakdown.scoreVersion}`,
+    `Opportunity Signal Score: ${summary.score}/100 (${summary.tierLabel}) — Engine v${scoreVersion}`,
     `Confidence: ${summary.dataConfidence} (Completeness: ${summary.completenessScore ?? 'N/A'}/100)`,
   ];
   if (isStaleCap) {
