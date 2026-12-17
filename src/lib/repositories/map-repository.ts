@@ -530,6 +530,7 @@ export async function queryMapProperties(
         returnedPointCount: 0,
         returnedClusterCount: 0,
         truncatedPoints: false,
+        adaptiveClusterActive: false,
         pointLimit: input.pointLimit,
         clusterGridDegrees:
           input.mode === 'points' ? null : getClusterGridStepDegrees(input.zoom),
@@ -568,159 +569,310 @@ export async function queryMapProperties(
   } = buildMapFilterSqlParts(input);
 
   const listSkip = (input.page - 1) * input.pageSize;
-
-  // Step 1: Counts + publisher freshness context in parallel
-  const [totalRows, mappableRows, unmappableRows, publisherContext] = await Promise.all([
-    db.$queryRaw<Array<{ total: bigint | number }>>(Prisma.sql`
-      SELECT COUNT(*)::bigint AS total
-      FROM "properties" p
-      ${joinClause}
-      WHERE ${baseWhereSql}
-    `),
-    input.searchInBounds
-      ? Promise.resolve(null)
-      : db.$queryRaw<Array<{ total: bigint | number }>>(Prisma.sql`
-          SELECT COUNT(*)::bigint AS total
-          FROM "properties" p
-          ${joinClause}
-          WHERE ${mappableWhereSql}
-        `),
-    db.$queryRaw<Array<{ total: bigint | number }>>(Prisma.sql`
-      SELECT COUNT(*)::bigint AS total
-      FROM "properties" p
-      ${joinClause}
-      WHERE ${unmappableWhereSql}
-    `),
-    getActiveCodeFeedPublisherContext(db),
-  ]);
-
-  const totalMatching = Number(totalRows[0]?.total ?? 0);
-  // When searchInBounds=true, baseWhereSql already requires valid coordinates & bbox
-  const mappableCount = input.searchInBounds
-    ? totalMatching
-    : Number(mappableRows?.[0]?.total ?? 0);
-  const unmappableCount = Number(unmappableRows[0]?.total ?? 0);
-
-  // Resolve clusters vs points mode
-  let resolvedMode: 'clusters' | 'points';
-  if (input.mode === 'clusters') {
-    resolvedMode = 'clusters';
-  } else if (input.mode === 'points') {
-    resolvedMode = 'points';
-  } else {
-    const isStreetLevel = input.zoom >= STREET_LEVEL_FORCE_POINTS_ZOOM;
-    const canShowPointsAtZoom =
-      input.zoom >= POINT_MODE_MIN_ZOOM && mappableCount <= input.pointLimit;
-    const isLowDensityFilteredResult =
-      mappableCount <= AUTO_POINTS_LOW_DENSITY_THRESHOLD;
-    resolvedMode =
-      isStreetLevel || canShowPointsAtZoom || isLowDensityFilteredResult
-        ? 'points'
-        : 'clusters';
-  }
-
-  const clusterGridDegrees =
-    resolvedMode === 'clusters' ? getClusterGridStepDegrees(input.zoom) : null;
-
-  // Step 2: Execute map payload query (clusters OR bounded points) + synced list page IDs in parallel
-  // In cluster mode, evaluate fail-closed v2 JSONB containment at most ONCE per row and ONLY for
-  // rows with opportunityScore >= 15 (~11% of corpus), avoiding full-corpus JSONB detoasting while
-  // guaranteeing exact fail-closed High (50+), Moderate (30-49), and Mild (15-29) tier counts.
+  const includeMap = input.include !== 'list';
+  const includeList = input.include !== 'map';
   const validV2 = buildValidScoredV2SqlCondition();
 
-  const [clusterRows, pointIds, stackAggRows, listPageIds] = await Promise.all([
-    resolvedMode === 'clusters' && mappableCount > 0 && clusterGridDegrees !== null
-      ? db.$queryRaw<
-          Array<{
-            gx: number;
-            gy: number;
-            count: bigint | number;
-            centroidLat: number;
-            centroidLon: number;
-            west: number;
-            south: number;
-            east: number;
-            north: number;
-            highCount: bigint | number;
-            moderateCount: bigint | number;
-            mildCount: bigint | number;
-            maxOpportunityScore: number | null;
-          }>
-        >(Prisma.sql`
-          SELECT
-            sub."gx",
-            sub."gy",
-            COUNT(*)::bigint AS "count",
-            AVG(sub."latitude")::double precision AS "centroidLat",
-            AVG(sub."longitude")::double precision AS "centroidLon",
-            MIN(sub."longitude")::double precision AS "west",
-            MIN(sub."latitude")::double precision AS "south",
-            MAX(sub."longitude")::double precision AS "east",
-            MAX(sub."latitude")::double precision AS "north",
-            COUNT(*) FILTER (WHERE sub."verifiedScore" >= 50)::bigint AS "highCount",
-            COUNT(*) FILTER (WHERE sub."verifiedScore" >= 30 AND sub."verifiedScore" < 50)::bigint AS "moderateCount",
-            COUNT(*) FILTER (WHERE sub."verifiedScore" >= 15 AND sub."verifiedScore" < 30)::bigint AS "mildCount",
-            MAX(sub."verifiedScore")::int AS "maxOpportunityScore"
-          FROM (
-            SELECT
-              FLOOR(p."latitude" / ${clusterGridDegrees})::int AS "gx",
-              FLOOR(p."longitude" / ${clusterGridDegrees})::int AS "gy",
-              p."latitude",
-              p."longitude",
-              CASE
-                WHEN p."lastScoredAt" IS NOT NULL AND p."opportunityScore" >= 15 THEN
-                  CASE WHEN ${validV2} THEN p."opportunityScore" ELSE NULL END
-                ELSE NULL
-              END AS "verifiedScore"
-            FROM "properties" p
-            ${joinClause}
-            WHERE ${mappableWhereSql}
-          ) sub
-          GROUP BY sub."gx", sub."gy"
-          ORDER BY "count" DESC, sub."gx" ASC, sub."gy" ASC
-        `)
-      : Promise.resolve([]),
+  type RawClusterRow = {
+    gx: number;
+    gy: number;
+    count: bigint | number;
+    centroidLat: number;
+    centroidLon: number;
+    west: number;
+    south: number;
+    east: number;
+    north: number;
+    highCount: bigint | number;
+    moderateCount: bigint | number;
+    mildCount: bigint | number;
+    maxOpportunityScore: number | null;
+  };
 
-    resolvedMode === 'points' && mappableCount > 0
-      ? fetchOrderedPropertyIdsForMap(
+  const runClusterQuery = (gridStep: number) =>
+    db.$queryRaw<RawClusterRow[]>(Prisma.sql`
+      SELECT
+        sub."gx",
+        sub."gy",
+        COUNT(*)::bigint AS "count",
+        AVG(sub."latitude")::double precision AS "centroidLat",
+        AVG(sub."longitude")::double precision AS "centroidLon",
+        MIN(sub."longitude")::double precision AS "west",
+        MIN(sub."latitude")::double precision AS "south",
+        MAX(sub."longitude")::double precision AS "east",
+        MAX(sub."latitude")::double precision AS "north",
+        COUNT(*) FILTER (WHERE sub."verifiedScore" >= 50)::bigint AS "highCount",
+        COUNT(*) FILTER (WHERE sub."verifiedScore" >= 30 AND sub."verifiedScore" < 50)::bigint AS "moderateCount",
+        COUNT(*) FILTER (WHERE sub."verifiedScore" >= 15 AND sub."verifiedScore" < 30)::bigint AS "mildCount",
+        MAX(sub."verifiedScore")::int AS "maxOpportunityScore"
+      FROM (
+        SELECT
+          FLOOR(p."latitude" / ${gridStep})::int AS "gx",
+          FLOOR(p."longitude" / ${gridStep})::int AS "gy",
+          p."latitude",
+          p."longitude",
+          CASE
+            WHEN p."lastScoredAt" IS NOT NULL AND p."opportunityScore" >= 15 THEN
+              CASE WHEN ${validV2} THEN p."opportunityScore" ELSE NULL END
+            ELSE NULL
+          END AS "verifiedScore"
+        FROM "properties" p
+        ${joinClause}
+        WHERE ${mappableWhereSql}
+      ) sub
+      GROUP BY sub."gx", sub."gy"
+      ORDER BY "count" DESC, sub."gx" ASC, sub."gy" ASC
+    `);
+
+  let totalMatching = 0;
+  let mappableCount = 0;
+  let unmappableCount = 0;
+  let publisherContext: Awaited<ReturnType<typeof getActiveCodeFeedPublisherContext>> = null;
+  let clusterRows: RawClusterRow[] = [];
+  let pointIds: string[] = [];
+  let stackAggRows: Array<{ lat: number; lon: number; stackCount: bigint | number }> = [];
+  let listPageIds: string[] = [];
+  let resolvedMode: 'clusters' | 'points' = input.mode === 'points' ? 'points' : 'clusters';
+  let adaptiveClusterActive = false;
+  let clusterGridDegrees: number | null = null;
+
+  // Fast single-round-trip path for zoomed-out / cluster viewport pans with searchInBounds=true:
+  // Eliminates redundant full-table COUNT(*) + unmappable scans because SUM(cluster.count) === totalMatching.
+  const useSingleRoundTripClusterPath =
+    includeMap &&
+    input.searchInBounds &&
+    (input.mode === 'clusters' ||
+      (input.mode === 'auto' && input.zoom < POINT_MODE_MIN_ZOOM));
+
+  if (useSingleRoundTripClusterPath) {
+    const step = getClusterGridStepDegrees(input.zoom);
+    const [rawClusters, fetchedListIds, pubCtx] = await Promise.all([
+      runClusterQuery(step),
+      includeList
+        ? fetchOrderedPropertyIdsForMap(
+            db,
+            joinClause,
+            baseWhereSql,
+            sortBy,
+            hasValidScoreFilter,
+            { skip: listSkip, limit: input.pageSize }
+          )
+        : Promise.resolve([]),
+      getActiveCodeFeedPublisherContext(db),
+    ]);
+
+    publisherContext = pubCtx;
+    listPageIds = fetchedListIds;
+    mappableCount = rawClusters.reduce((acc, r) => acc + Number(r.count), 0);
+    totalMatching = mappableCount;
+    unmappableCount = 0;
+
+    const shouldPromoteLowDensityToPoints =
+      input.mode === 'auto' &&
+      mappableCount > 0 &&
+      mappableCount <= AUTO_POINTS_LOW_DENSITY_THRESHOLD;
+
+    if (shouldPromoteLowDensityToPoints) {
+      resolvedMode = 'points';
+      clusterGridDegrees = null;
+      clusterRows = [];
+      const [ids, stacks] = await Promise.all([
+        fetchOrderedPropertyIdsForMap(
           db,
           joinClause,
           mappableWhereSql,
           sortBy,
           hasValidScoreFilter,
           { skip: 0, limit: input.pointLimit, totalHint: mappableCount }
-        )
-      : Promise.resolve([]),
+        ),
+        mappableCount > 1
+          ? db.$queryRaw<
+              Array<{ lat: number; lon: number; stackCount: bigint | number }>
+            >(Prisma.sql`
+              SELECT
+                ROUND(p."latitude"::numeric, 6)::double precision AS "lat",
+                ROUND(p."longitude"::numeric, 6)::double precision AS "lon",
+                COUNT(*)::bigint AS "stackCount"
+              FROM "properties" p
+              ${joinClause}
+              WHERE ${mappableWhereSql}
+              GROUP BY 1, 2
+              HAVING COUNT(*) > 1
+              ORDER BY "stackCount" DESC, "lat" ASC, "lon" ASC
+              LIMIT 500
+            `)
+          : Promise.resolve([]),
+      ]);
+      pointIds = ids;
+      stackAggRows = stacks;
+    } else {
+      resolvedMode = 'clusters';
+      clusterGridDegrees = step;
+      clusterRows = rawClusters;
+    }
+  } else {
+    // Standard path: street-level zoom, list-only pagination, explicit points mode, or searchInBounds=false
+    const [totalRows, mappableRows, unmappableRows, pubCtx] = await Promise.all([
+      db.$queryRaw<Array<{ total: bigint | number }>>(Prisma.sql`
+        SELECT COUNT(*)::bigint AS total
+        FROM "properties" p
+        ${joinClause}
+        WHERE ${baseWhereSql}
+      `),
+      !includeMap || input.searchInBounds
+        ? Promise.resolve(null)
+        : db.$queryRaw<Array<{ total: bigint | number }>>(Prisma.sql`
+            SELECT COUNT(*)::bigint AS total
+            FROM "properties" p
+            ${joinClause}
+            WHERE ${mappableWhereSql}
+          `),
+      input.searchInBounds
+        ? Promise.resolve([{ total: 0 }])
+        : db.$queryRaw<Array<{ total: bigint | number }>>(Prisma.sql`
+            SELECT COUNT(*)::bigint AS total
+            FROM "properties" p
+            ${joinClause}
+            WHERE ${unmappableWhereSql}
+          `),
+      getActiveCodeFeedPublisherContext(db),
+    ]);
 
-    resolvedMode === 'points' && mappableCount > 1
-      ? db.$queryRaw<
-          Array<{ lat: number; lon: number; stackCount: bigint | number }>
-        >(Prisma.sql`
-          SELECT
-            ROUND(p."latitude"::numeric, 6)::double precision AS "lat",
-            ROUND(p."longitude"::numeric, 6)::double precision AS "lon",
-            COUNT(*)::bigint AS "stackCount"
+    publisherContext = pubCtx;
+    totalMatching = Number(totalRows[0]?.total ?? 0);
+    mappableCount = input.searchInBounds
+      ? totalMatching
+      : includeMap
+      ? Number(mappableRows?.[0]?.total ?? 0)
+      : totalMatching;
+    unmappableCount = Number(unmappableRows[0]?.total ?? 0);
+
+    // Resolve clusters vs points mode with adaptive clustering so >400 distinct coordinates are never silently omitted
+    let stackedTowerPointMode = false;
+    if (!includeMap) {
+      resolvedMode = input.mode === 'points' ? 'points' : 'clusters';
+    } else if (input.mode === 'clusters') {
+      resolvedMode = 'clusters';
+    } else if (input.mode === 'points') {
+      resolvedMode = 'points';
+    } else {
+      const fitsDirectly =
+        mappableCount <= input.pointLimit &&
+        (input.zoom >= POINT_MODE_MIN_ZOOM ||
+          mappableCount <= AUTO_POINTS_LOW_DENSITY_THRESHOLD);
+
+      if (fitsDirectly) {
+        resolvedMode = 'points';
+      } else if (
+        input.zoom >= STREET_LEVEL_FORCE_POINTS_ZOOM &&
+        mappableCount > input.pointLimit
+      ) {
+        // Check distinct coordinate count: if >400 parcels exist ONLY due to stacked condo/multi-unit
+        // buildings (e.g., 405 parcels at 604 S 22 ST), show every distinct coordinate + stack badge!
+        // Otherwise stay in fine-grained adaptive clusters so zero properties are silently omitted.
+        const distinctRows = await db.$queryRaw<Array<{ total: bigint | number }>>(Prisma.sql`
+          SELECT COUNT(DISTINCT (ROUND(p."latitude"::numeric, 6), ROUND(p."longitude"::numeric, 6)))::bigint AS total
           FROM "properties" p
           ${joinClause}
           WHERE ${mappableWhereSql}
-          GROUP BY 1, 2
-          HAVING COUNT(*) > 1
-          ORDER BY "stackCount" DESC, "lat" ASC, "lon" ASC
-          LIMIT 500
-        `)
-      : Promise.resolve([]),
+        `);
+        const distinctCount = Number(distinctRows[0]?.total ?? 0);
+        if (distinctCount <= input.pointLimit) {
+          resolvedMode = 'points';
+          stackedTowerPointMode = true;
+        } else {
+          resolvedMode = 'clusters';
+          adaptiveClusterActive = true;
+        }
+      } else {
+        resolvedMode = 'clusters';
+        if (input.zoom >= POINT_MODE_MIN_ZOOM && mappableCount > input.pointLimit) {
+          adaptiveClusterActive = true;
+        }
+      }
+    }
 
-    totalMatching > 0
-      ? fetchOrderedPropertyIdsForMap(
-          db,
-          joinClause,
-          baseWhereSql,
-          sortBy,
-          hasValidScoreFilter,
-          { skip: listSkip, limit: input.pageSize, totalHint: totalMatching }
-        )
-      : Promise.resolve([]),
-  ]);
+    clusterGridDegrees =
+      includeMap && resolvedMode === 'clusters'
+        ? getClusterGridStepDegrees(input.zoom)
+        : null;
+
+    // Fetch one representative top-ranked property per distinct coordinate when a stacked condo tower
+    // pushes mappableCount > pointLimit while distinct coordinates <= pointLimit.
+    const fetchDistinctCoordinateRepresentativeIds = async (): Promise<string[]> => {
+      const orderBySql = buildMapOrderBySql(sortBy, hasValidScoreFilter);
+      const rows = await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        SELECT DISTINCT ON (ROUND(p."latitude"::numeric, 6), ROUND(p."longitude"::numeric, 6))
+          p."id"
+        FROM "properties" p
+        ${joinClause}
+        WHERE ${mappableWhereSql}
+        ORDER BY
+          ROUND(p."latitude"::numeric, 6),
+          ROUND(p."longitude"::numeric, 6),
+          ${orderBySql}
+        LIMIT ${input.pointLimit}
+      `);
+      return rows.map((r) => r.id);
+    };
+
+    const [fetchedClusters, fetchedPointIds, fetchedStacks, fetchedListIds] =
+      await Promise.all([
+        includeMap &&
+        resolvedMode === 'clusters' &&
+        mappableCount > 0 &&
+        clusterGridDegrees !== null
+          ? runClusterQuery(clusterGridDegrees)
+          : Promise.resolve([]),
+
+        includeMap && resolvedMode === 'points' && mappableCount > 0
+          ? stackedTowerPointMode
+            ? fetchDistinctCoordinateRepresentativeIds()
+            : fetchOrderedPropertyIdsForMap(
+                db,
+                joinClause,
+                mappableWhereSql,
+                sortBy,
+                hasValidScoreFilter,
+                { skip: 0, limit: input.pointLimit, totalHint: mappableCount }
+              )
+          : Promise.resolve([]),
+
+        includeMap && resolvedMode === 'points' && mappableCount > 1
+          ? db.$queryRaw<
+              Array<{ lat: number; lon: number; stackCount: bigint | number }>
+            >(Prisma.sql`
+              SELECT
+                ROUND(p."latitude"::numeric, 6)::double precision AS "lat",
+                ROUND(p."longitude"::numeric, 6)::double precision AS "lon",
+                COUNT(*)::bigint AS "stackCount"
+              FROM "properties" p
+              ${joinClause}
+              WHERE ${mappableWhereSql}
+              GROUP BY 1, 2
+              HAVING COUNT(*) > 1
+              ORDER BY "stackCount" DESC, "lat" ASC, "lon" ASC
+              LIMIT 500
+            `)
+          : Promise.resolve([]),
+
+        includeList && totalMatching > 0
+          ? fetchOrderedPropertyIdsForMap(
+              db,
+              joinClause,
+              baseWhereSql,
+              sortBy,
+              hasValidScoreFilter,
+              { skip: listSkip, limit: input.pageSize, totalHint: totalMatching }
+            )
+          : Promise.resolve([]),
+      ]);
+
+    clusterRows = fetchedClusters;
+    pointIds = fetchedPointIds;
+    stackAggRows = fetchedStacks;
+    listPageIds = fetchedListIds;
+  }
 
   // Step 3: Batch-hydrate points & list items (ZERO N+1 queries, ZERO full geometryGeoJson payload!)
   const trueStackCountByCoordKey = new Map<string, number>();
@@ -730,66 +882,79 @@ export async function queryMapProperties(
   }
 
   const allHydrateIds = Array.from(new Set([...pointIds, ...listPageIds]));
+  const listOnlyIds = listPageIds.filter((id) => !pointIds.includes(id));
 
-  const [pointMetaRows, listRecords, snapshotLoad] =
+  const [pointMetaRows, listGeomRows, listRecords, snapshotLoad] =
     allHydrateIds.length > 0
       ? await Promise.all([
-          // Lightweight SQL hydration for points + geometry existence boolean (never loads geometryGeoJson text)
-          db.$queryRaw<
-            Array<{
-              id: string;
-              parcelId: string;
-              address: string;
-              hasAuthoritativeAddress: boolean;
-              zip: string | null;
-              propertyType: string;
-              latitude: number | null;
-              longitude: number | null;
-              hasParcelGeometry: boolean;
-              opportunityScore: number | null;
-              dataConfidence: string | null;
-              scoreBreakdownJson: unknown;
-              lastScoredAt: Date | null;
-              hasActiveCodeCase: boolean;
-              hasTaxSaleRecord: boolean;
-              hasUnverifiedConditionComplaint: boolean;
-            }>
-          >(Prisma.sql`
-            SELECT
-              p."id",
-              p."parcelId",
-              p."address",
-              p."hasAuthoritativeAddress",
-              p."zip",
-              p."propertyType",
-              p."latitude",
-              p."longitude",
-              (p."geometryGeoJson" IS NOT NULL) AS "hasParcelGeometry",
-              p."opportunityScore",
-              p."dataConfidence",
-              p."scoreBreakdownJson",
-              p."lastScoredAt",
-              EXISTS (
-                SELECT 1 FROM "code_violations" cv
-                WHERE cv."propertyId" = p."id"
-                  AND cv."matchStatus" NOT IN (${Prisma.join(QUARANTINED_MATCH_STATUSES_ARRAY)})
-                  AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED'
-                  AND cv."enforcementStage" NOT IN (${Prisma.join(CLOSED_STAGES_ARRAY)})
-              ) AS "hasActiveCodeCase",
-              EXISTS (
-                SELECT 1 FROM "tax_lien_records" tl
-                WHERE tl."propertyId" = p."id"
-                  AND tl."matchStatus" = 'MATCHED_TO_CANONICAL_PROPERTY'
-              ) AS "hasTaxSaleRecord",
-              EXISTS (
-                SELECT 1 FROM "hotline_reports" hr
-                WHERE hr."propertyId" = p."id"
-                  AND ${buildConditionComplaintSqlCondition()}
-              ) AS "hasUnverifiedConditionComplaint"
-            FROM "properties" p
-            WHERE p."id" IN (${Prisma.join(allHydrateIds)})
-              AND p."municipalJurisdiction" = 'INSIDE_OMAHA'
-          `),
+          // Lightweight SQL hydration ONLY for point markers (skipped completely in cluster/list-only modes!)
+          pointIds.length > 0
+            ? db.$queryRaw<
+                Array<{
+                  id: string;
+                  parcelId: string;
+                  address: string;
+                  hasAuthoritativeAddress: boolean;
+                  zip: string | null;
+                  propertyType: string;
+                  latitude: number | null;
+                  longitude: number | null;
+                  hasParcelGeometry: boolean;
+                  opportunityScore: number | null;
+                  dataConfidence: string | null;
+                  scoreBreakdownJson: unknown;
+                  lastScoredAt: Date | null;
+                  hasActiveCodeCase: boolean;
+                  hasTaxSaleRecord: boolean;
+                  hasUnverifiedConditionComplaint: boolean;
+                }>
+              >(Prisma.sql`
+                SELECT
+                  p."id",
+                  p."parcelId",
+                  p."address",
+                  p."hasAuthoritativeAddress",
+                  p."zip",
+                  p."propertyType",
+                  p."latitude",
+                  p."longitude",
+                  (p."geometryGeoJson" IS NOT NULL) AS "hasParcelGeometry",
+                  p."opportunityScore",
+                  p."dataConfidence",
+                  p."scoreBreakdownJson",
+                  p."lastScoredAt",
+                  EXISTS (
+                    SELECT 1 FROM "code_violations" cv
+                    WHERE cv."propertyId" = p."id"
+                      AND cv."matchStatus" NOT IN (${Prisma.join(QUARANTINED_MATCH_STATUSES_ARRAY)})
+                      AND cv."activeFeedStatus" = 'PRESENT_IN_ACTIVE_FEED'
+                      AND cv."enforcementStage" NOT IN (${Prisma.join(CLOSED_STAGES_ARRAY)})
+                  ) AS "hasActiveCodeCase",
+                  EXISTS (
+                    SELECT 1 FROM "tax_lien_records" tl
+                    WHERE tl."propertyId" = p."id"
+                      AND tl."matchStatus" = 'MATCHED_TO_CANONICAL_PROPERTY'
+                  ) AS "hasTaxSaleRecord",
+                  EXISTS (
+                    SELECT 1 FROM "hotline_reports" hr
+                    WHERE hr."propertyId" = p."id"
+                      AND ${buildConditionComplaintSqlCondition()}
+                  ) AS "hasUnverifiedConditionComplaint"
+                FROM "properties" p
+                WHERE p."id" IN (${Prisma.join(pointIds)})
+                  AND p."municipalJurisdiction" = 'INSIDE_OMAHA'
+              `)
+            : Promise.resolve([]),
+
+          // PK-indexed geometry existence boolean for list items not already hydrated in pointIds
+          listOnlyIds.length > 0
+            ? db.$queryRaw<Array<{ id: string; hasParcelGeometry: boolean }>>(Prisma.sql`
+                SELECT p."id", (p."geometryGeoJson" IS NOT NULL) AS "hasParcelGeometry"
+                FROM "properties" p
+                WHERE p."id" IN (${Prisma.join(listOnlyIds)})
+                  AND p."municipalJurisdiction" = 'INSIDE_OMAHA'
+              `)
+            : Promise.resolve([]),
 
           // Sidebar list items (at most 50 rows) with strict public-only relation selects
           listPageIds.length > 0
@@ -878,9 +1043,12 @@ export async function queryMapProperties(
 
           loadLatestAssessmentSnapshotsForIdsSafe(db, allHydrateIds),
         ])
-      : [[], [], { byPropertyId: new Map(), migrationPending: false }];
+      : [[], [], [], { byPropertyId: new Map(), migrationPending: false }];
 
   const metaById = new Map(pointMetaRows.map((r) => [r.id, r]));
+  const geomById = new Map<string, boolean>();
+  for (const r of pointMetaRows) geomById.set(r.id, Boolean(r.hasParcelGeometry));
+  for (const r of listGeomRows) geomById.set(r.id, Boolean(r.hasParcelGeometry));
   const listById = new Map(listRecords.map((r) => [r.id, r]));
   const snapshotById = snapshotLoad.byPropertyId;
 
@@ -976,13 +1144,13 @@ export async function queryMapProperties(
   for (const id of listPageIds) {
     const rec = listById.get(id);
     if (!rec) continue;
-    const metaRow = metaById.get(id);
+    const hasGeom = geomById.get(id) ?? false;
 
     const location = classifyPropertyLocation({
       latitude: rec.latitude,
       longitude: rec.longitude,
-      hasParcelGeometry: Boolean(metaRow?.hasParcelGeometry),
-      sourceKind: metaRow?.hasParcelGeometry ? 'PARCEL_GEOMETRY' : 'ADDRESS_POINT',
+      hasParcelGeometry: hasGeom,
+      sourceKind: hasGeom ? 'PARCEL_GEOMETRY' : 'ADDRESS_POINT',
     });
 
     const primaryOwner = rec.ownershipRecords?.[0] ?? null;
@@ -1089,7 +1257,13 @@ export async function queryMapProperties(
       unmappableCount,
       returnedPointCount: points.length,
       returnedClusterCount: clusters.length,
-      truncatedPoints: resolvedMode === 'points' && mappableCount > points.length,
+      truncatedPoints:
+        resolvedMode === 'points' &&
+        includeMap &&
+        mappableCount > points.length &&
+        stacks.reduce((acc, s) => acc + (s.totalCount - s.loadedCount), 0) <
+          mappableCount - points.length,
+      adaptiveClusterActive,
       pointLimit: input.pointLimit,
       clusterGridDegrees,
     },

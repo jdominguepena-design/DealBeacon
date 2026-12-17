@@ -49,6 +49,7 @@ export type MapScoreState =
 export type MapScoreConfidenceFilter = 'HIGH' | 'MEDIUM' | 'LOW';
 export type MapScoreFreshnessFilter = 'FRESH' | 'STALE_CAPPED';
 export type MapQueryMode = 'auto' | 'clusters' | 'points';
+export type MapQueryIncludeScope = 'all' | 'map' | 'list';
 
 export interface MapBoundingBox {
   west: number;
@@ -195,6 +196,8 @@ export interface MapPropertiesResponseDTO {
     returnedPointCount: number;
     returnedClusterCount: number;
     truncatedPoints: boolean;
+    /** True when zoomed in (>= 14.5) and adaptive fine clustering is active so >400 properties are never omitted */
+    adaptiveClusterActive: boolean;
     pointLimit: number;
     clusterGridDegrees: number | null;
   };

@@ -21,6 +21,7 @@ import type { CompactPropertyScoreSummaryV2 } from '@/lib/scoring/v2';
 import type {
   LocationQuality,
   MapBoundingBox,
+  MapQueryIncludeScope,
   MapQueryMode,
   MapScoreConfidenceFilter,
   MapScoreFreshnessFilter,
@@ -81,6 +82,7 @@ export const MAX_STACK_PAGE_SIZE = 50;
 export const MAX_TAX_SALE_AMOUNT_FILTER_DOLLARS = 10_000_000;
 
 const VALID_MAP_MODES = new Set<MapQueryMode>(['auto', 'clusters', 'points']);
+const VALID_INCLUDE_SCOPES = new Set<MapQueryIncludeScope>(['all', 'map', 'list']);
 const VALID_CONFIDENCE_FILTERS = new Set<MapScoreConfidenceFilter>([
   'HIGH',
   'MEDIUM',
@@ -113,6 +115,7 @@ export const ALLOWED_MAP_PROPERTIES_QUERY_PARAMS = [
   'page',
   'pageSize',
   'pointLimit',
+  'include',
 ] as const;
 
 export const ALLOWED_MAP_PREVIEW_QUERY_PARAMS = [
@@ -242,6 +245,8 @@ export function compareMapScoreStatesDesc(a: MapScoreState, b: MapScoreState): n
 
 /**
  * Deterministic zoom-scaled clustering grid step in WGS84 degrees.
+ * Continues subdividing at street zoom (>= 14.5) so high-density viewports (>400
+ * distinct coordinates) stay accurately clustered without silently omitting parcels.
  */
 export function getClusterGridStepDegrees(zoom: number): number {
   if (zoom < 10.5) return 0.035;
@@ -249,7 +254,10 @@ export function getClusterGridStepDegrees(zoom: number): number {
   if (zoom < 12.5) return 0.012;
   if (zoom < 13.5) return 0.006;
   if (zoom < 14.5) return 0.003;
-  return 0.0015;
+  if (zoom < 15.5) return 0.0016;
+  if (zoom < 16.5) return 0.0009;
+  if (zoom < 17.5) return 0.00045;
+  return 0.00025;
 }
 
 /**
@@ -410,6 +418,7 @@ export interface ParsedMapPropertiesQuery {
   searchInBounds: boolean;
   zoom: number;
   mode: MapQueryMode;
+  include: MapQueryIncludeScope;
   page: number;
   pageSize: number;
   pointLimit: number;
@@ -484,6 +493,19 @@ export function parseMapPropertiesQuery(
       );
     }
     mode = trimmedMode;
+  }
+
+  // Include scope (allows fast sidebar-only pagination without re-clustering the map)
+  const rawInclude = searchParams.get('include');
+  let include: MapQueryIncludeScope = 'all';
+  if (rawInclude !== null && rawInclude.trim() !== '') {
+    const trimmedInclude = rawInclude.trim() as MapQueryIncludeScope;
+    if (!VALID_INCLUDE_SCOPES.has(trimmedInclude)) {
+      throw new ResearchValidationError(
+        'Invalid include parameter. Allowed values: all, map, list.'
+      );
+    }
+    include = trimmedInclude;
   }
 
   // Extended Map Filters (strictly additive on top of discoveryFilters)
@@ -574,6 +596,7 @@ export function parseMapPropertiesQuery(
     searchInBounds,
     zoom,
     mode,
+    include,
     page,
     pageSize,
     pointLimit,
