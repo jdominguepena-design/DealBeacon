@@ -54,6 +54,7 @@ import {
   filterRecordsInsideNeighborhood,
   getOmahaNeighborhoodBySlug,
 } from '../map/neighborhoods';
+import { resolvePropertyImagery } from '../imagery';
 import type {
   MapClusterDTO,
   MapCoordinateStackDTO,
@@ -83,16 +84,6 @@ const TAX_SALE_DISCLAIMER =
 
 const UNVERIFIED_311_DISCLAIMER =
   'Unverified resident 311 reports are not official municipal code violations and contribute 0 points to Opportunity Score.';
-
-const IMAGERY_PLACEHOLDER = {
-  status: 'UNAVAILABLE' as const,
-  provider: 'NONE' as const,
-  imageKind: null,
-  url: null,
-  attributionText: null,
-  disclaimerText:
-    'Verified parcel imagery is not enabled yet. Use official Douglas County Assessor or Treasurer links to inspect public records.',
-};
 
 /**
  * Parameterized SQL predicate restricting rows to valid, unswapped WGS84
@@ -1026,6 +1017,7 @@ export async function queryMapProperties(
                   dcaAccountType: true,
                   latitude: true,
                   longitude: true,
+                  geometryGeoJson: true,
                   assessorUrl: true,
                   treasurerUrl: true,
                   opportunityScore: true,
@@ -1195,13 +1187,29 @@ export async function queryMapProperties(
   for (const id of listPageIds) {
     const rec = listById.get(id);
     if (!rec) continue;
-    const hasGeom = geomById.get(id) ?? false;
+    const hasGeom = Boolean(rec.geometryGeoJson) || (geomById.get(id) ?? false);
 
     const location = classifyPropertyLocation({
       latitude: rec.latitude,
       longitude: rec.longitude,
       hasParcelGeometry: hasGeom,
       sourceKind: hasGeom ? 'PARCEL_GEOMETRY' : 'ADDRESS_POINT',
+    });
+
+    const isMultiParcelStack =
+      Boolean(
+        location.coordinateKey &&
+          (trueStackCountByCoordKey.get(location.coordinateKey) ?? 1) > 1
+      ) || rec.propertyType === 'CONDOMINIUM';
+
+    const imagery = resolvePropertyImagery({
+      propertyId: rec.id,
+      parcelId: rec.parcelId,
+      latitude: location.latitude,
+      longitude: location.longitude,
+      geometryGeoJson: rec.geometryGeoJson,
+      preset: 'card',
+      isMultiParcelStack,
     });
 
     const primaryOwner = rec.ownershipRecords?.[0] ?? null;
@@ -1266,6 +1274,7 @@ export async function queryMapProperties(
       assessmentSummary: snapshotById.get(id) ?? null,
       opportunityScoreSummary,
       scoreState: deriveMapScoreState(opportunityScoreSummary),
+      imagery,
       owner: primaryOwner
         ? {
             ownerName: primaryOwner.ownerName ?? null,
@@ -1370,6 +1379,7 @@ export async function getMapPropertyPreviewById(
         dcaAccountType: true,
         latitude: true,
         longitude: true,
+        geometryGeoJson: true,
         assessorUrl: true,
         treasurerUrl: true,
         opportunityScore: true,
@@ -1457,7 +1467,8 @@ export async function getMapPropertyPreviewById(
 
   if (!record) return null;
 
-  const hasParcelGeometry = Boolean(geomFlagRows[0]?.hasParcelGeometry);
+  const hasParcelGeometry =
+    Boolean(record.geometryGeoJson) || Boolean(geomFlagRows[0]?.hasParcelGeometry);
   const location = classifyPropertyLocation({
     latitude: record.latitude,
     longitude: record.longitude,
@@ -1723,7 +1734,15 @@ export async function getMapPropertyPreviewById(
       hasMultipleParcels: totalParcelsAtCoordinate > 1,
       ...(siblingsResult ? { siblings: siblingsResult } : {}),
     },
-    imagery: { ...IMAGERY_PLACEHOLDER },
+    imagery: resolvePropertyImagery({
+      propertyId: record.id,
+      parcelId: record.parcelId,
+      latitude: location.latitude,
+      longitude: location.longitude,
+      geometryGeoJson: record.geometryGeoJson,
+      preset: 'preview',
+      isMultiParcelStack: totalParcelsAtCoordinate > 1,
+    }),
     codeEnforcementPublisherContext: publisherContext,
     provenance: {
       sourceName: primarySource?.sourceName ?? null,

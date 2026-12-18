@@ -13,6 +13,10 @@ import {
 import { CodeViolationDTO, CodeEnforcementPublisherContext } from '@/types';
 import { extractAuthoritativeGisAttributes } from '../ingestion/douglas-parcel/normalize';
 import type { AuthoritativeGisAttributes } from '../ingestion/douglas-parcel/types';
+import {
+  resolvePropertyImagery,
+  type PropertyImageryAsset,
+} from '../imagery';
 import { NEBRASKAMAP_PARCEL_CONFIG } from '../ingestion/nebraskamap-parcels/config';
 import type {
   ConsiderationStatus,
@@ -305,6 +309,7 @@ export interface RealPropertyDetailDTO
   legalDescription: string | null;
   dcaAccountType: string | null;
   geometryGeoJson: any | null;
+  imagery: PropertyImageryAsset;
   gisAttributes?: AuthoritativeGisAttributes | null;
   ownerDetail: {
     ownerName: string | null;
@@ -2436,6 +2441,7 @@ export async function getEligiblePropertyById(
         dcaAccountType: true,
         latitude: true,
         longitude: true,
+        geometryGeoJson: true,
         municipalJurisdiction: true,
         assessorUrl: true,
         treasurerUrl: true,
@@ -2597,8 +2603,40 @@ export async function getEligiblePropertyById(
       )
     : null;
 
-  const { assessmentTransfer, assessmentSnapshotStatus } =
-    await loadLatestAssessmentSnapshotSafe(db, record.id);
+  const [snapshotRes, stackCountRows] = await Promise.all([
+    loadLatestAssessmentSnapshotSafe(db, record.id),
+    record.latitude !== null &&
+    record.longitude !== null &&
+    typeof db.$queryRaw === 'function'
+      ? db
+          .$queryRaw<Array<{ total: bigint | number }>>(Prisma.sql`
+            SELECT COUNT(*)::bigint AS total
+            FROM "properties" p
+            WHERE p."municipalJurisdiction" = 'INSIDE_OMAHA'
+              AND p."latitude" >= ${record.latitude - 0.000001}
+              AND p."latitude" <= ${record.latitude + 0.000001}
+              AND p."longitude" >= ${record.longitude - 0.000001}
+              AND p."longitude" <= ${record.longitude + 0.000001}
+              AND ROUND(p."latitude"::numeric, 6) = ROUND(${record.latitude}::numeric, 6)
+              AND ROUND(p."longitude"::numeric, 6) = ROUND(${record.longitude}::numeric, 6)
+          `)
+          .catch(() => [{ total: 1 }])
+      : Promise.resolve([{ total: 1 }]),
+  ]);
+
+  const { assessmentTransfer, assessmentSnapshotStatus } = snapshotRes;
+  const totalParcelsAtCoordinate = Number(stackCountRows?.[0]?.total ?? 1);
+
+  const imagery = resolvePropertyImagery({
+    propertyId: record.id,
+    parcelId: record.parcelId,
+    latitude: record.latitude,
+    longitude: record.longitude,
+    geometryGeoJson: record.geometryGeoJson,
+    preset: 'detail',
+    isMultiParcelStack:
+      totalParcelsAtCoordinate > 1 || record.propertyType === 'CONDOMINIUM',
+  });
 
   const fullOpportunityScoreSummary = hydratePersistedScoreV2({
     opportunityScore: record.opportunityScore,
@@ -2613,6 +2651,7 @@ export async function getEligiblePropertyById(
     legalDescription: record.legalDescription ?? null,
     dcaAccountType: record.dcaAccountType ?? null,
     geometryGeoJson: null,
+    imagery,
     gisAttributes,
     ownerDetail: primaryOwner
       ? {
@@ -2686,6 +2725,7 @@ export async function getEligiblePropertyByPin(
         dcaAccountType: true,
         latitude: true,
         longitude: true,
+        geometryGeoJson: true,
         municipalJurisdiction: true,
         assessorUrl: true,
         treasurerUrl: true,
@@ -2847,8 +2887,40 @@ export async function getEligiblePropertyByPin(
       )
     : null;
 
-  const { assessmentTransfer, assessmentSnapshotStatus } =
-    await loadLatestAssessmentSnapshotSafe(db, record.id);
+  const [snapshotRes, stackCountRows] = await Promise.all([
+    loadLatestAssessmentSnapshotSafe(db, record.id),
+    record.latitude !== null &&
+    record.longitude !== null &&
+    typeof db.$queryRaw === 'function'
+      ? db
+          .$queryRaw<Array<{ total: bigint | number }>>(Prisma.sql`
+            SELECT COUNT(*)::bigint AS total
+            FROM "properties" p
+            WHERE p."municipalJurisdiction" = 'INSIDE_OMAHA'
+              AND p."latitude" >= ${record.latitude - 0.000001}
+              AND p."latitude" <= ${record.latitude + 0.000001}
+              AND p."longitude" >= ${record.longitude - 0.000001}
+              AND p."longitude" <= ${record.longitude + 0.000001}
+              AND ROUND(p."latitude"::numeric, 6) = ROUND(${record.latitude}::numeric, 6)
+              AND ROUND(p."longitude"::numeric, 6) = ROUND(${record.longitude}::numeric, 6)
+          `)
+          .catch(() => [{ total: 1 }])
+      : Promise.resolve([{ total: 1 }]),
+  ]);
+
+  const { assessmentTransfer, assessmentSnapshotStatus } = snapshotRes;
+  const totalParcelsAtCoordinate = Number(stackCountRows?.[0]?.total ?? 1);
+
+  const imagery = resolvePropertyImagery({
+    propertyId: record.id,
+    parcelId: record.parcelId,
+    latitude: record.latitude,
+    longitude: record.longitude,
+    geometryGeoJson: record.geometryGeoJson,
+    preset: 'detail',
+    isMultiParcelStack:
+      totalParcelsAtCoordinate > 1 || record.propertyType === 'CONDOMINIUM',
+  });
 
   const fullOpportunityScoreSummary = hydratePersistedScoreV2({
     opportunityScore: record.opportunityScore,
@@ -2863,6 +2935,7 @@ export async function getEligiblePropertyByPin(
     legalDescription: record.legalDescription ?? null,
     dcaAccountType: record.dcaAccountType ?? null,
     geometryGeoJson: null,
+    imagery,
     gisAttributes,
     ownerDetail: primaryOwner
       ? {

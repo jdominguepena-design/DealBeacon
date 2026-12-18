@@ -5,7 +5,6 @@ import Link from 'next/link';
 import {
   AlertCircle,
   AlertTriangle,
-  Building2,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -21,6 +20,7 @@ import type { MapPropertyPreviewDTO } from '@/lib/map/types';
 import { SCORE_MARKER_SPECS } from '@/lib/map/marker-styles';
 import { formatDisplayPropertyType } from '@/lib/ui-helpers';
 import { QuickSaveButton } from '@/components/research/QuickSaveButton';
+import { PropertyImageFrame } from '@/components/imagery/PropertyImageFrame';
 
 export interface PropertyPreviewDrawerProps {
   propertyId: string | null;
@@ -162,16 +162,13 @@ export function PropertyPreviewDrawer({
 
         {preview && scoreSpec && (
           <>
-            {/* Neutral Imagery Placeholder (Phase 2 — zero unverified house photos) */}
-            <div className="rounded-xl bg-slate-100 border border-slate-200 px-3 py-4 flex flex-col items-center justify-center text-center gap-1.5">
-              <Building2 className="w-6 h-6 text-slate-400" aria-hidden="true" />
-              <p className="text-[11px] font-semibold text-slate-700">
-                No Verified Street Photo Available
-              </p>
-              <p className="text-[10px] text-slate-500 leading-snug max-w-[260px]">
-                {preview.imagery.disclaimerText}
-              </p>
-            </div>
+            {/* Parcel-Centered DOGIS Spring 2025 County Aerial Preview */}
+            <PropertyImageFrame
+              imagery={preview.imagery}
+              address={preview.address}
+              variant="preview"
+              lazy={false}
+            />
 
             {/* Stacked Multi-Unit Banner & Paginated Selector */}
             {preview.stack.hasMultipleParcels && (

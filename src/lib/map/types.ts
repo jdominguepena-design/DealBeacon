@@ -21,6 +21,7 @@ import type {
   ScoreCategoryV2,
   ScoreTierV2,
 } from '@/lib/scoring/v2';
+import type { PropertyImageryAsset } from '@/lib/imagery/types';
 
 /**
  * Explicit location-quality classification derived strictly from authoritative
@@ -170,6 +171,7 @@ export interface MapListItemDTO {
   assessmentSummary: PropertyAssessmentSummaryDTO | null;
   opportunityScoreSummary: CompactPropertyScoreSummaryV2;
   scoreState: MapScoreState;
+  imagery: PropertyImageryAsset;
   owner: {
     ownerName: string | null;
     ownerClassification: DisplayOwnerClassification;
@@ -242,14 +244,7 @@ export interface MapStackedParcelSiblingDTO {
   hasTaxSaleRecord: boolean;
 }
 
-export interface MapPropertyImageryPlaceholderDTO {
-  status: 'UNAVAILABLE';
-  provider: 'NONE';
-  imageKind: null;
-  url: null;
-  attributionText: null;
-  disclaimerText: string;
-}
+export type MapPropertyImageryPlaceholderDTO = PropertyImageryAsset;
 
 /**
  * Public-data-only preview DTO returned by `GET /api/map/preview/[id]`.
@@ -307,7 +302,7 @@ export interface MapPropertyPreviewDTO {
       meta: PaginationMeta;
     };
   };
-  imagery: MapPropertyImageryPlaceholderDTO;
+  imagery: PropertyImageryAsset;
   codeEnforcementPublisherContext: CodeEnforcementPublisherContext | null;
   provenance: {
     sourceName: string | null;

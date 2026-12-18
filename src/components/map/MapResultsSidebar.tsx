@@ -17,6 +17,7 @@ import type { MapListItemDTO } from '@/lib/map/types';
 import { SCORE_MARKER_SPECS } from '@/lib/map/marker-styles';
 import { formatDisplayPropertyType } from '@/lib/ui-helpers';
 import { QuickSaveButton } from '@/components/research/QuickSaveButton';
+import { PropertyImageFrame } from '@/components/imagery/PropertyImageFrame';
 
 export interface MapResultsSidebarProps {
   items: MapListItemDTO[];
@@ -171,12 +172,37 @@ export function MapResultsSidebar({
               onMouseEnter={() => onHoverCard(item)}
               onMouseLeave={() => onHoverCard(null)}
               data-testid={`map-sidebar-card-${item.parcelId}`}
-              className={`rounded-xl bg-white border transition shadow-2xs ${
+              className={`rounded-xl bg-white border transition shadow-2xs overflow-hidden ${
                 isSelected
                   ? 'border-blue-600 ring-2 ring-blue-600/20 bg-blue-50/20'
                   : 'border-slate-200 hover:border-slate-300'
               }`}
             >
+              {/* Zillow-Style Lazy Parcel-Centered County Aerial Thumbnail */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => onSelectCard(item)}
+                  aria-label={`Preview ${item.address} (PIN ${item.parcelId})`}
+                  className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600"
+                >
+                  <PropertyImageFrame
+                    imagery={item.imagery}
+                    address={item.address}
+                    variant="card"
+                    lazy={true}
+                  />
+                </button>
+                <span
+                  title={`${spec.label}: ${spec.description}`}
+                  className={`absolute top-2 right-2 z-20 inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border shadow-xs tabular-nums ${spec.badgeClass}`}
+                >
+                  {item.opportunityScoreSummary.status === 'SCORED'
+                    ? `${item.opportunityScoreSummary.score}`
+                    : spec.shortLabel}
+                </span>
+              </div>
+
               <div className="p-3 space-y-2">
                 <div className="flex items-start justify-between gap-2">
                   <button
@@ -192,15 +218,6 @@ export function MapResultsSidebar({
                       {item.zip ? ` · ${item.zip}` : ''}
                     </p>
                   </button>
-
-                  <span
-                    title={`${spec.label}: ${spec.description}`}
-                    className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border tabular-nums shrink-0 ${spec.badgeClass}`}
-                  >
-                    {item.opportunityScoreSummary.status === 'SCORED'
-                      ? `${item.opportunityScoreSummary.score}`
-                      : spec.shortLabel}
-                  </span>
                 </div>
 
                 {/* Compact Facts Row */}

@@ -45,6 +45,7 @@ import { summarizePropertyCodeEnforcement } from '@/lib/code-enforcement/freshne
 import { MapLegend } from '@/components/map/MapLegend';
 import { MapFilterBar } from '@/components/map/MapFilterBar';
 import { MapResultsSidebar } from '@/components/map/MapResultsSidebar';
+import { resolvePropertyImagery } from '@/lib/imagery';
 
 async function runTests() {
   let passed = 0;
@@ -339,6 +340,13 @@ async function runTests() {
           lastScoredAt: '2026-12-16T00:00:00Z',
         },
         scoreState: 'LOW',
+        imagery: resolvePropertyImagery({
+          propertyId: 'prop-scored-0',
+          parcelId: '0100000001',
+          latitude: 41.261,
+          longitude: -95.969,
+          preset: 'card',
+        }),
         owner: null,
       },
       {
@@ -378,6 +386,13 @@ async function runTests() {
           lastScoredAt: '2026-12-16T00:00:00Z',
         },
         scoreState: 'NOT_RANKED',
+        imagery: resolvePropertyImagery({
+          propertyId: 'prop-not-ranked',
+          parcelId: '2428240001',
+          latitude: 41.257,
+          longitude: -95.94,
+          preset: 'card',
+        }),
         owner: null,
       },
     ];
@@ -416,6 +431,14 @@ async function runTests() {
     assert.ok(sidebarHtml.includes('NR'), 'Not Ranked badge must render NR');
     assert.ok(sidebarHtml.includes('/login?next=%2Fmap'), 'Anonymous Save links to login');
     assert.ok(sidebarHtml.includes('6,560'), 'Independent server-side pagination rendered');
+    assert.ok(
+      sidebarHtml.includes('County Aerial View — DOGIS, Spring 2025'),
+      'Sidebar cards render verified DOGIS Spring 2025 attribution'
+    );
+    assert.ok(
+      !sidebarHtml.includes('<img '),
+      'Offscreen lazy sidebar cards must not eagerly render <img> tags during SSR'
+    );
     assert.ok(!sidebarHtml.includes('privateNote'));
   });
 

@@ -819,6 +819,18 @@ async function runTests() {
           dcaAccountType: 'Residential',
           latitude: 41.254012,
           longitude: -95.945118,
+          geometryGeoJson: {
+            type: 'Polygon',
+            coordinates: [
+              [
+                [-95.9453, 41.25385],
+                [-95.9449, 41.25385],
+                [-95.9449, 41.25418],
+                [-95.9453, 41.25418],
+                [-95.9453, 41.25385],
+              ],
+            ],
+          },
           assessorUrl: 'https://example.org/assessor',
           treasurerUrl: 'https://example.org/treasurer',
           opportunityScore: scoredRow.opportunityScore,
@@ -927,7 +939,11 @@ async function runTests() {
     assert.equal(body.stack.totalParcelsAtCoordinate, 2);
     assert.equal(body.stack.hasMultipleParcels, true);
     assert.equal(body.stack.siblings.items.length, 2);
-    assert.equal(body.imagery.status, 'UNAVAILABLE');
+    assert.equal(body.imagery.status, 'AVAILABLE');
+    assert.equal(body.imagery.provider, 'DOGIS_COUNTY_AERIAL');
+    assert.equal(body.imagery.label, 'County Aerial View — DOGIS, Spring 2025');
+    assert.equal(body.imagery.isMultiParcelStack, true);
+    assert.equal(body.imagery.isParcelOutlineShown, true);
     assert.equal(body.provenance.publicDataOnly, true);
     assertNoForbiddenKeysDeep(body);
   });
