@@ -90,6 +90,7 @@ const SOURCE_CLUSTERS = 'db-clusters';
 const SOURCE_POINTS = 'db-points';
 const SOURCE_STACKS = 'db-stacks';
 const SOURCE_CODE = 'db-layer-code';
+const SOURCE_CODE_CLUSTERS = 'db-layer-code-clusters';
 const SOURCE_311 = 'db-layer-311';
 const SOURCE_TAX_SALES = 'db-layer-tax-sales';
 
@@ -488,19 +489,45 @@ export function PropertyMapCanvas({
       stackSrc?.setData(stackMarkers as any);
     }
 
-    // 5. Official Code Enforcement Overlay
+    // 5. Official Code Enforcement Overlay (Points when <=1000, Grid Clusters when >1000 — zero silent omissions)
     const codeSrc = map.getSource(SOURCE_CODE) as GeoJSONSource | undefined;
+    const codeClusterSrc = map.getSource(SOURCE_CODE_CLUSTERS) as GeoJSONSource | undefined;
     if (cur.layers.codeEnforcement && cur.codeData && !cur.codeData.zoomRequired) {
-      codeSrc?.setData({
-        type: 'FeatureCollection',
-        features: cur.codeData.features.map((f) => ({
-          type: 'Feature',
-          geometry: { type: 'Point', coordinates: [f.longitude, f.latitude] },
-          properties: { ...f },
-        })),
-      } as any);
+      if (cur.codeData.displayMode === 'clusters' && cur.codeData.clusters.length > 0) {
+        codeSrc?.setData(EMPTY_FC as any);
+        codeClusterSrc?.setData({
+          type: 'FeatureCollection',
+          features: cur.codeData.clusters.map((c) => ({
+            type: 'Feature',
+            geometry: { type: 'Point', coordinates: [c.centroidLon, c.centroidLat] },
+            properties: {
+              clusterId: c.clusterId,
+              count: c.count,
+              activeCount: c.activeCount,
+              historicalCount: c.historicalCount,
+              countLabel: c.count >= 1000 ? `${(c.count / 1000).toFixed(1)}k` : String(c.count),
+              hasActive: c.activeCount > 0,
+              west: c.bounds.west,
+              south: c.bounds.south,
+              east: c.bounds.east,
+              north: c.bounds.north,
+            },
+          })),
+        } as any);
+      } else {
+        codeClusterSrc?.setData(EMPTY_FC as any);
+        codeSrc?.setData({
+          type: 'FeatureCollection',
+          features: cur.codeData.features.map((f) => ({
+            type: 'Feature',
+            geometry: { type: 'Point', coordinates: [f.longitude, f.latitude] },
+            properties: { ...f },
+          })),
+        } as any);
+      }
     } else {
       codeSrc?.setData(EMPTY_FC as any);
+      codeClusterSrc?.setData(EMPTY_FC as any);
     }
 
     // 6. Unverified 311 Reports Overlay (Strictly Separate, 0 Score Points)
@@ -880,8 +907,49 @@ export function PropertyMapCanvas({
 
       // 5. Overlay Sources & Layers (placed crisply on top for click accessibility)
       map.addSource(SOURCE_CODE, { type: 'geojson', data: EMPTY_FC as any });
+      map.addSource(SOURCE_CODE_CLUSTERS, { type: 'geojson', data: EMPTY_FC as any });
       map.addSource(SOURCE_311, { type: 'geojson', data: EMPTY_FC as any });
       map.addSource(SOURCE_TAX_SALES, { type: 'geojson', data: EMPTY_FC as any });
+
+      map.addLayer({
+        id: 'db-code-cluster-circles',
+        type: 'circle',
+        source: SOURCE_CODE_CLUSTERS,
+        paint: {
+          'circle-color': [
+            'case',
+            ['get', 'hasActive'],
+            '#DC2626',
+            '#6D28D9',
+          ],
+          'circle-radius': [
+            'step',
+            ['get', 'count'],
+            14,
+            25,
+            18,
+            100,
+            22,
+            500,
+            26,
+          ],
+          'circle-opacity': 0.88,
+          'circle-stroke-width': 2,
+          'circle-stroke-color': '#FFFFFF',
+        },
+      });
+      map.addLayer({
+        id: 'db-code-cluster-labels',
+        type: 'symbol',
+        source: SOURCE_CODE_CLUSTERS,
+        layout: {
+          'text-field': ['get', 'countLabel'],
+          'text-size': 11,
+          'text-font': ['Noto Sans Bold'],
+          'text-allow-overlap': true,
+        },
+        paint: { 'text-color': '#FFFFFF' },
+      });
 
       map.addLayer({
         id: 'db-code-circles',
@@ -938,6 +1006,7 @@ export function PropertyMapCanvas({
         'db-cluster-circles',
         'db-point-symbols',
         'db-stack-symbols',
+        'db-code-cluster-circles',
         'db-code-circles',
         'db-311-symbols',
         'db-tax-sale-symbols',
@@ -969,6 +1038,7 @@ export function PropertyMapCanvas({
       // Unified prioritized click handler so overlapping markers, overlays & polygons remain accessible
       map.on('click', (e) => {
         const presentLayers = [
+          'db-code-cluster-circles',
           'db-code-circles',
           'db-311-symbols',
           'db-tax-sale-symbols',
@@ -984,6 +1054,34 @@ export function PropertyMapCanvas({
 
         const top = hits[0];
         const props = (top.properties ?? {}) as Record<string, any>;
+
+        // A0. Code Enforcement Cluster Bubble -> Zoom smoothly to reveal individual code cases
+        if (top.layer.id === 'db-code-cluster-circles' && top.geometry.type === 'Point') {
+          const west = Number(props.west);
+          const south = Number(props.south);
+          const east = Number(props.east);
+          const north = Number(props.north);
+          const currentZoom = map.getZoom();
+          if (
+            Number.isFinite(west) &&
+            Number.isFinite(south) &&
+            Number.isFinite(east) &&
+            Number.isFinite(north) &&
+            (east - west > 0.0005 || north - south > 0.0005)
+          ) {
+            map.fitBounds(
+              [
+                [west, south],
+                [east, north],
+              ],
+              { padding: 56, maxZoom: Math.min(17, Math.max(currentZoom + 2, 15)), duration: 450 }
+            );
+          } else {
+            const coords = top.geometry.coordinates as [number, number];
+            map.easeTo({ center: coords, zoom: Math.min(17, currentZoom + 2), duration: 450 });
+          }
+          return;
+        }
 
         // A. Official Code Enforcement Popup
         if (top.layer.id === 'db-code-circles' && top.geometry.type === 'Point') {
@@ -1124,13 +1222,29 @@ export function PropertyMapCanvas({
           return;
         }
 
-        // H. Omaha Neighborhood Association Boundary Click -> Filter by Neighborhood Polygon
+        // H. Omaha Neighborhood Association Boundary Click -> Prefer most specific polygon when associations overlap
         if (
           top.layer.id === 'db-nb-fill' &&
-          dataRef.current.layers.neighborhoods &&
-          props.slug
+          dataRef.current.layers.neighborhoods
         ) {
-          callbacksRef.current.onSelectNeighborhood(String(props.slug));
+          const nbHits = hits
+            .filter((h) => h.layer.id === 'db-nb-fill' && h.properties?.slug)
+            .sort((a, b) => {
+              const ap = (a.properties ?? {}) as Record<string, unknown>;
+              const bp = (b.properties ?? {}) as Record<string, unknown>;
+              const areaA =
+                Math.abs(Number(ap.east) - Number(ap.west)) *
+                Math.abs(Number(ap.north) - Number(ap.south));
+              const areaB =
+                Math.abs(Number(bp.east) - Number(bp.west)) *
+                Math.abs(Number(bp.north) - Number(bp.south));
+              return (Number.isFinite(areaA) ? areaA : Infinity) -
+                (Number.isFinite(areaB) ? areaB : Infinity);
+            });
+          const bestSlug = nbHits[0]?.properties?.slug ?? props.slug;
+          if (bestSlug) {
+            callbacksRef.current.onSelectNeighborhood(String(bestSlug));
+          }
         }
       });
 

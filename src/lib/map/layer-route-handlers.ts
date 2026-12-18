@@ -13,13 +13,21 @@ import {
   queryTaxSalesMapLayer,
   queryUnverified311MapLayer,
 } from '@/lib/repositories/map-layers-repository';
-import { PUBLIC_MAP_HEADERS, type MapRouteDeps } from '@/lib/map/route-handlers';
+import {
+  enforcePublicMapRateLimit,
+  PUBLIC_MAP_HEADERS,
+  type MapRouteDeps,
+} from '@/lib/map/route-handlers';
+import { MAP_LAYER_RATE_LIMIT } from '@/lib/map/rate-limit';
 
 export async function handleGetMapParcels(
   req: NextRequest | Request,
   deps?: MapRouteDeps
 ): Promise<NextResponse> {
   try {
+    const limited = enforcePublicMapRateLimit(req, MAP_LAYER_RATE_LIMIT, deps);
+    if (limited) return limited;
+
     const db = deps?.db ?? defaultPrisma;
     const url = new URL(req.url);
     const parsed = parseMapParcelsQuery(url.searchParams, {
@@ -37,6 +45,9 @@ export async function handleGetCodeEnforcementLayer(
   deps?: MapRouteDeps
 ): Promise<NextResponse> {
   try {
+    const limited = enforcePublicMapRateLimit(req, MAP_LAYER_RATE_LIMIT, deps);
+    if (limited) return limited;
+
     const db = deps?.db ?? defaultPrisma;
     const url = new URL(req.url);
     const parsed = parseCodeEnforcementLayerQuery(url.searchParams);
@@ -52,6 +63,9 @@ export async function handleGetUnverified311Layer(
   deps?: MapRouteDeps
 ): Promise<NextResponse> {
   try {
+    const limited = enforcePublicMapRateLimit(req, MAP_LAYER_RATE_LIMIT, deps);
+    if (limited) return limited;
+
     const db = deps?.db ?? defaultPrisma;
     const url = new URL(req.url);
     const parsed = parseUnverified311LayerQuery(url.searchParams);
@@ -67,6 +81,9 @@ export async function handleGetTaxSalesLayer(
   deps?: MapRouteDeps
 ): Promise<NextResponse> {
   try {
+    const limited = enforcePublicMapRateLimit(req, MAP_LAYER_RATE_LIMIT, deps);
+    if (limited) return limited;
+
     const db = deps?.db ?? defaultPrisma;
     const url = new URL(req.url);
     const parsed = parseTaxSalesLayerQuery(url.searchParams);

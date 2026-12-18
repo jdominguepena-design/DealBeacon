@@ -14,6 +14,13 @@ import {
   getMapPropertyPreviewById,
   queryMapProperties,
 } from '@/lib/repositories/map-repository';
+import {
+  defaultMapRateLimiter,
+  extractMapClientIpKey,
+  MAP_CORE_RATE_LIMIT,
+  type InMemorySlidingWindowLimiter,
+  type MapRateLimitRule,
+} from '@/lib/map/rate-limit';
 
 /**
  * Public-data-only response headers for Stage 20b.5 Map Explorer endpoints.
@@ -32,6 +39,37 @@ const PROPERTY_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 export interface MapRouteDeps {
   db?: PrismaClient;
   referenceDateIso?: string;
+  rateLimiter?: InMemorySlidingWindowLimiter;
+  skipRateLimit?: boolean;
+}
+
+export function enforcePublicMapRateLimit(
+  req: Request,
+  rule: MapRateLimitRule,
+  deps?: MapRouteDeps
+): NextResponse | null {
+  if (deps?.skipRateLimit) return null;
+  const limiter = deps?.rateLimiter ?? defaultMapRateLimiter;
+  const clientKey = extractMapClientIpKey(req);
+  const verdict = limiter.check(clientKey, rule);
+  if (!verdict.allowed) {
+    return NextResponse.json(
+      {
+        error: 'Too many map requests. Please pause briefly and try again.',
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: verdict.retryAfterSeconds,
+      },
+      {
+        status: 429,
+        headers: {
+          'Retry-After': String(verdict.retryAfterSeconds),
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+        },
+      }
+    );
+  }
+  return null;
 }
 
 function resolveMapDeps(deps?: MapRouteDeps) {
@@ -57,6 +95,9 @@ export async function handleGetMapProperties(
   deps?: MapRouteDeps
 ): Promise<NextResponse> {
   try {
+    const limited = enforcePublicMapRateLimit(req, MAP_CORE_RATE_LIMIT, deps);
+    if (limited) return limited;
+
     const { db, referenceDateIso } = resolveMapDeps(deps);
     const url = new URL(req.url);
     const parsed = parseMapPropertiesQuery(url.searchParams, {
@@ -89,6 +130,9 @@ export async function handleGetMapPropertyPreview(
   deps?: MapRouteDeps
 ): Promise<NextResponse> {
   try {
+    const limited = enforcePublicMapRateLimit(req, MAP_CORE_RATE_LIMIT, deps);
+    if (limited) return limited;
+
     const { db } = resolveMapDeps(deps);
     const id = typeof rawId === 'string' ? rawId.trim() : '';
     if (!id || !PROPERTY_ID_RE.test(id)) {

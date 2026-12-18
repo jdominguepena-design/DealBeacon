@@ -153,19 +153,95 @@ export function buildMapOrderBySql(
   }
 }
 
+const NEIGHBORHOOD_CACHE_TTL_MS = 5 * 60_000;
+const NEIGHBORHOOD_CACHE_MAX_ENTRIES = 20;
+
+interface CachedNeighborhoodEntry {
+  watermark: string;
+  expiresAt: number;
+  points: Array<{ id: string; latitude: number; longitude: number }>;
+}
+
+const neighborhoodMembershipCache = new Map<string, CachedNeighborhoodEntry>();
+
+async function getIngestionWatermarkSafe(db: PrismaClient): Promise<string> {
+  try {
+    const latestRun = await db.ingestionRun.findFirst({
+      where: { status: 'SUCCESS' },
+      orderBy: [{ completedAt: 'desc' }, { startedAt: 'desc' }],
+      select: { id: true, completedAt: true },
+    });
+    return latestRun
+      ? `${latestRun.id}:${latestRun.completedAt?.toISOString() ?? ''}`
+      : 'NO_RUNS';
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Resolves the exact set of `INSIDE_OMAHA` property IDs whose verified WGS84
  * centroid lies strictly inside an official City of Omaha neighborhood polygon.
- * Uses the existing `(latitude, longitude)` B-tree index as a tight bounding-box
- * pre-filter followed by exact ray-casting polygon containment (including holes).
+ *
+ * Uses a freshness-watermarked in-memory LRU cache (`<= 20` neighborhoods,
+ * invalidated automatically on any new successful `IngestionRun`) when using
+ * the default Prisma client, and intersects against `viewportBbox` in memory
+ * when provided so zoomed-in pans avoid sending 10,000–80,000 UUIDs over SQL.
  */
 export async function resolveNeighborhoodContainedPropertyIds(
   db: PrismaClient,
-  neighborhoodSlug: string
+  neighborhoodSlug: string,
+  viewportBbox?: { west: number; south: number; east: number; north: number } | null
 ): Promise<string[]> {
   const neighborhood = getOmahaNeighborhoodBySlug(neighborhoodSlug);
   if (!neighborhood) return [];
+
+  const filterByViewport = (
+    pts: Array<{ id: string; latitude: number; longitude: number }>
+  ): string[] => {
+    if (!viewportBbox) return pts.map((p) => p.id);
+    const out: string[] = [];
+    for (const p of pts) {
+      if (
+        p.latitude >= viewportBbox.south &&
+        p.latitude <= viewportBbox.north &&
+        p.longitude >= viewportBbox.west &&
+        p.longitude <= viewportBbox.east
+      ) {
+        out.push(p.id);
+      }
+    }
+    return out;
+  };
+
+  const useCache = db === defaultPrisma;
+  let watermark = '';
+  if (useCache) {
+    watermark = await getIngestionWatermarkSafe(db);
+    const cached = neighborhoodMembershipCache.get(neighborhood.properties.slug);
+    if (
+      cached &&
+      watermark &&
+      cached.watermark === watermark &&
+      Date.now() < cached.expiresAt
+    ) {
+      // Refresh LRU insertion order
+      neighborhoodMembershipCache.delete(neighborhood.properties.slug);
+      neighborhoodMembershipCache.set(neighborhood.properties.slug, cached);
+      return filterByViewport(cached.points);
+    }
+  }
+
   const { west, south, east, north } = neighborhood.properties;
+  // When uncached AND single-use mock DB, tighten bbox query to viewport intersection
+  const queryWest = !useCache && viewportBbox ? Math.max(west, viewportBbox.west) : west;
+  const querySouth = !useCache && viewportBbox ? Math.max(south, viewportBbox.south) : south;
+  const queryEast = !useCache && viewportBbox ? Math.min(east, viewportBbox.east) : east;
+  const queryNorth = !useCache && viewportBbox ? Math.min(north, viewportBbox.north) : north;
+  if (queryWest > queryEast || querySouth > queryNorth) {
+    return [];
+  }
+
   const candidates = await db.$queryRaw<
     Array<{ id: string; latitude: number | null; longitude: number | null }>
   >(Prisma.sql`
@@ -174,12 +250,30 @@ export async function resolveNeighborhoodContainedPropertyIds(
     WHERE p."municipalJurisdiction" = 'INSIDE_OMAHA'
       AND p."latitude" IS NOT NULL
       AND p."longitude" IS NOT NULL
-      AND p."latitude" >= ${south}
-      AND p."latitude" <= ${north}
-      AND p."longitude" >= ${west}
-      AND p."longitude" <= ${east}
+      AND p."latitude" >= ${querySouth}
+      AND p."latitude" <= ${queryNorth}
+      AND p."longitude" >= ${queryWest}
+      AND p."longitude" <= ${queryEast}
   `);
-  return filterRecordsInsideNeighborhood(candidates, neighborhood).map((c) => c.id);
+
+  const contained = filterRecordsInsideNeighborhood(candidates, neighborhood).filter(
+    (c): c is { id: string; latitude: number; longitude: number } =>
+      c.latitude !== null && c.longitude !== null
+  );
+
+  if (useCache && watermark) {
+    if (neighborhoodMembershipCache.size >= NEIGHBORHOOD_CACHE_MAX_ENTRIES) {
+      const oldest = neighborhoodMembershipCache.keys().next().value;
+      if (oldest !== undefined) neighborhoodMembershipCache.delete(oldest);
+    }
+    neighborhoodMembershipCache.set(neighborhood.properties.slug, {
+      watermark,
+      expiresAt: Date.now() + NEIGHBORHOOD_CACHE_TTL_MS,
+      points: contained,
+    });
+  }
+
+  return filterByViewport(contained);
 }
 
 /**
@@ -597,7 +691,8 @@ export async function queryMapProperties(
   const neighborhoodContainedIds = input.mapFilters.neighborhoodSlug
     ? await resolveNeighborhoodContainedPropertyIds(
         db,
-        input.mapFilters.neighborhoodSlug
+        input.mapFilters.neighborhoodSlug,
+        input.searchInBounds ? input.bbox : null
       )
     : null;
 
@@ -752,8 +847,42 @@ export async function queryMapProperties(
       clusterGridDegrees = step;
       clusterRows = rawClusters;
     }
+  } else if (!includeMap && includeList) {
+    // Fast parallel path for sidebar-only pagination (`include=list`):
+    // Fetch totalMatching count, publisherContext, and ordered page IDs in ONE round-trip!
+    resolvedMode = input.mode === 'points' ? 'points' : 'clusters';
+    const [totalRows, unmappableRows, fetchedListIds, pubCtx] = await Promise.all([
+      db.$queryRaw<Array<{ total: bigint | number }>>(Prisma.sql`
+        SELECT COUNT(*)::bigint AS total
+        FROM "properties" p
+        ${joinClause}
+        WHERE ${baseWhereSql}
+      `),
+      input.searchInBounds
+        ? Promise.resolve([{ total: 0 }])
+        : db.$queryRaw<Array<{ total: bigint | number }>>(Prisma.sql`
+            SELECT COUNT(*)::bigint AS total
+            FROM "properties" p
+            ${joinClause}
+            WHERE ${unmappableWhereSql}
+          `),
+      fetchOrderedPropertyIdsForMap(
+        db,
+        joinClause,
+        baseWhereSql,
+        sortBy,
+        hasValidScoreFilter,
+        { skip: listSkip, limit: input.pageSize }
+      ),
+      getActiveCodeFeedPublisherContext(db),
+    ]);
+    publisherContext = pubCtx;
+    totalMatching = Number(totalRows[0]?.total ?? 0);
+    mappableCount = totalMatching;
+    unmappableCount = Number(unmappableRows[0]?.total ?? 0);
+    listPageIds = fetchedListIds;
   } else {
-    // Standard path: street-level zoom, list-only pagination, explicit points mode, or searchInBounds=false
+    // Standard path: street-level zoom, explicit points mode, or searchInBounds=false
     const [totalRows, mappableRows, unmappableRows, pubCtx] = await Promise.all([
       db.$queryRaw<Array<{ total: bigint | number }>>(Prisma.sql`
         SELECT COUNT(*)::bigint AS total
@@ -924,9 +1053,8 @@ export async function queryMapProperties(
   }
 
   const allHydrateIds = Array.from(new Set([...pointIds, ...listPageIds]));
-  const listOnlyIds = listPageIds.filter((id) => !pointIds.includes(id));
 
-  const [pointMetaRows, listGeomRows, listRecords, snapshotLoad] =
+  const [pointMetaRows, listRecords, snapshotLoad] =
     allHydrateIds.length > 0
       ? await Promise.all([
           // Lightweight SQL hydration ONLY for point markers (skipped completely in cluster/list-only modes!)
@@ -988,17 +1116,7 @@ export async function queryMapProperties(
               `)
             : Promise.resolve([]),
 
-          // PK-indexed geometry existence boolean for list items not already hydrated in pointIds
-          listOnlyIds.length > 0
-            ? db.$queryRaw<Array<{ id: string; hasParcelGeometry: boolean }>>(Prisma.sql`
-                SELECT p."id", (p."geometryGeoJson" IS NOT NULL) AS "hasParcelGeometry"
-                FROM "properties" p
-                WHERE p."id" IN (${Prisma.join(listOnlyIds)})
-                  AND p."municipalJurisdiction" = 'INSIDE_OMAHA'
-              `)
-            : Promise.resolve([]),
-
-          // Sidebar list items (at most 50 rows) with strict public-only relation selects
+          // Sidebar list items (at most 50 rows) with strict public-only relation selects (includes geometryGeoJson for imagery)
           listPageIds.length > 0
             ? db.property.findMany({
                 where: { id: { in: listPageIds }, ...INVESTOR_ELIGIBLE_WHERE },
@@ -1086,12 +1204,11 @@ export async function queryMapProperties(
 
           loadLatestAssessmentSnapshotsForIdsSafe(db, allHydrateIds),
         ])
-      : [[], [], [], { byPropertyId: new Map(), migrationPending: false }];
+      : [[], [], { byPropertyId: new Map(), migrationPending: false }];
 
   const metaById = new Map(pointMetaRows.map((r) => [r.id, r]));
   const geomById = new Map<string, boolean>();
   for (const r of pointMetaRows) geomById.set(r.id, Boolean(r.hasParcelGeometry));
-  for (const r of listGeomRows) geomById.set(r.id, Boolean(r.hasParcelGeometry));
   const listById = new Map(listRecords.map((r) => [r.id, r]));
   const snapshotById = snapshotLoad.byPropertyId;
 

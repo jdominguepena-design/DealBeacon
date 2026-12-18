@@ -277,6 +277,11 @@ export function MapLayerControl({
                       Zoom in to level {codeData.minZoom}+ to view municipal code cases.
                     </p>
                   )}
+                  {codeData && !codeData.zoomRequired && codeData.notice && (
+                    <p className="text-[10px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-2 py-1 leading-snug">
+                      {codeData.notice}
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -321,12 +326,20 @@ export function MapLayerControl({
               </label>
 
               {layers.unverified311 && (
-                <p className="ml-6 text-[10px] text-slate-600 bg-slate-50 border border-slate-200 rounded px-2 py-1 leading-snug">
-                  Not official code violations; contributes <strong>0 points</strong> to Opportunity Score.
-                  {hotline311Data?.zoomRequired
-                    ? ` Zoom to ${hotline311Data.minZoom}+ to inspect.`
-                    : ''}
-                </p>
+                <div className="ml-6 space-y-1">
+                  <p className="text-[10px] text-slate-600 bg-slate-50 border border-slate-200 rounded px-2 py-1 leading-snug">
+                    Not official code violations; contributes <strong>0 points</strong> to Opportunity Score.
+                    {hotline311Data?.zoomRequired
+                      ? ` Zoom to ${hotline311Data.minZoom}+ to inspect.`
+                      : ''}
+                  </p>
+                  {hotline311Data && !hotline311Data.zoomRequired && hotline311Data.truncated && (
+                    <p className="text-[10px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-2 py-1 leading-snug">
+                      Showing {hotline311Data.returnedCount.toLocaleString()} of{' '}
+                      {hotline311Data.totalReportsInViewport.toLocaleString()} unverified 311 reports in view. Zoom in to inspect all reports.
+                    </p>
+                  )}
+                </div>
               )}
             </div>
 
@@ -398,6 +411,12 @@ export function MapLayerControl({
                       Historical records only — does not prove current delinquency or foreclosure.
                     </span>
                   </p>
+                  {taxSalesData?.truncated && (
+                    <p className="text-[10px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-2 py-1 leading-snug">
+                      Showing {taxSalesData.returnedCount.toLocaleString()} of{' '}
+                      {taxSalesData.totalRecordsInViewport.toLocaleString()} historical tax-sale records in view. Zoom in to inspect all records.
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -431,7 +450,7 @@ export function MapLayerControl({
               </label>
               {layers.neighborhoods && (
                 <p className="ml-6 text-[10px] text-slate-500 leading-snug">
-                  Click any boundary to filter by exact polygon containment. Areas without a registered association are not covered.
+                  Click any boundary to filter by exact polygon containment. Registered associations may overlap; areas without a registered association (~32% of Omaha parcels) are not covered.
                 </p>
               )}
             </div>

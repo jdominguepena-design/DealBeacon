@@ -382,10 +382,21 @@ export interface MapCodeEnforcementLayerFeatureDTO {
   sourceName: string;
 }
 
+export interface MapCodeEnforcementClusterDTO {
+  clusterId: string;
+  count: number;
+  activeCount: number;
+  historicalCount: number;
+  centroidLat: number;
+  centroidLon: number;
+  bounds: MapBoundingBox;
+}
+
 export interface MapCodeEnforcementLayerResponseDTO {
   zoomRequired: boolean;
   minZoom: number;
   mode: 'all' | 'active' | 'historical';
+  displayMode: 'points' | 'clusters';
   bbox: MapBoundingBox;
   totalCasesInViewport: number;
   returnedCount: number;
@@ -393,6 +404,8 @@ export interface MapCodeEnforcementLayerResponseDTO {
   historicalCount: number;
   truncated: boolean;
   maxFeatures: number;
+  notice: string | null;
+  clusters: MapCodeEnforcementClusterDTO[];
   features: MapCodeEnforcementLayerFeatureDTO[];
   publisherContext: CodeEnforcementPublisherContext | null;
   provenance: {

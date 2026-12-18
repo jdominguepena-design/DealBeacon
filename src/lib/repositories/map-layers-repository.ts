@@ -24,6 +24,7 @@ import {
   CODE_LAYER_MIN_ZOOM,
   deriveMapScoreState,
   formatCoordinateKey,
+  getClusterGridStepDegrees,
   HOTLINE_311_LAYER_MIN_ZOOM,
   OMAHA_PARCEL_VALID_EXTENT,
   PARCEL_LAYER_MIN_ZOOM,
@@ -42,6 +43,7 @@ import {
   toCompactPropertyScoreSummaryV2,
 } from '../scoring/v2';
 import type {
+  MapCodeEnforcementClusterDTO,
   MapCodeEnforcementLayerFeatureDTO,
   MapCodeEnforcementLayerResponseDTO,
   MapParcelPolygonFeature,
@@ -112,7 +114,8 @@ export async function queryMapParcelPolygons(
   const neighborhoodContainedIds = input.mapFilters.neighborhoodSlug
     ? await resolveNeighborhoodContainedPropertyIds(
         db,
-        input.mapFilters.neighborhoodSlug
+        input.mapFilters.neighborhoodSlug,
+        input.bbox
       )
     : null;
 
@@ -269,6 +272,7 @@ export async function queryCodeEnforcementMapLayer(
       zoomRequired: !input.disjointFromOmaha && input.zoom < CODE_LAYER_MIN_ZOOM,
       minZoom: CODE_LAYER_MIN_ZOOM,
       mode: input.mode,
+      displayMode: 'points',
       bbox: input.bbox,
       totalCasesInViewport: 0,
       returnedCount: 0,
@@ -276,6 +280,11 @@ export async function queryCodeEnforcementMapLayer(
       historicalCount: 0,
       truncated: false,
       maxFeatures: input.limit,
+      notice:
+        input.zoom < CODE_LAYER_MIN_ZOOM
+          ? `Zoom in to level ${CODE_LAYER_MIN_ZOOM}+ to inspect official municipal code enforcement cases.`
+          : null,
+      clusters: [],
       features: [],
       publisherContext,
       provenance: {
@@ -288,7 +297,11 @@ export async function queryCodeEnforcementMapLayer(
   }
 
   const neighborhoodContainedIds = input.neighborhoodSlug
-    ? await resolveNeighborhoodContainedPropertyIds(db, input.neighborhoodSlug)
+    ? await resolveNeighborhoodContainedPropertyIds(
+        db,
+        input.neighborhoodSlug,
+        input.bbox
+      )
     : null;
 
   const whereClauses: Prisma.Sql[] = [
@@ -323,20 +336,99 @@ export async function queryCodeEnforcementMapLayer(
 
   const whereSql = Prisma.join(whereClauses, ' AND ');
 
-  const [countRows, rows] = await Promise.all([
-    db.$queryRaw<
+  const countRows = await db.$queryRaw<
+    Array<{
+      totalCases: bigint | number;
+      activeCount: bigint | number;
+      historicalCount: bigint | number;
+    }>
+  >(Prisma.sql`
+    SELECT
+      COUNT(*)::bigint AS "totalCases",
+      COUNT(*) FILTER (WHERE d."isActive")::bigint AS "activeCount",
+      COUNT(*) FILTER (WHERE NOT d."isActive")::bigint AS "historicalCount"
+    FROM (
+      SELECT DISTINCT ON (cv."propertyId", COALESCE(NULLIF(TRIM(cv."caseNumber"), ''), cv."id"))
+        ${isActiveExpr} AS "isActive"
+      FROM "code_violations" cv
+      INNER JOIN "properties" p ON p."id" = cv."propertyId"
+      WHERE ${whereSql}
+      ORDER BY
+        cv."propertyId",
+        COALESCE(NULLIF(TRIM(cv."caseNumber"), ''), cv."id"),
+        (${isActiveExpr}) DESC,
+        cv."lastUpdatedSource" DESC NULLS LAST,
+        cv."openedDate" DESC NULLS LAST,
+        cv."id" ASC
+    ) d
+  `);
+
+  const totalCasesInViewport = Number(countRows[0]?.totalCases ?? 0);
+  const activeCount = Number(countRows[0]?.activeCount ?? 0);
+  const historicalCount = Number(countRows[0]?.historicalCount ?? 0);
+
+  if (totalCasesInViewport === 0) {
+    return {
+      zoomRequired: false,
+      minZoom: CODE_LAYER_MIN_ZOOM,
+      mode: input.mode,
+      displayMode: 'points',
+      bbox: input.bbox,
+      totalCasesInViewport: 0,
+      returnedCount: 0,
+      activeCount: 0,
+      historicalCount: 0,
+      truncated: false,
+      maxFeatures: input.limit,
+      notice: null,
+      clusters: [],
+      features: [],
+      publisherContext,
+      provenance: {
+        sourceName: 'City of Omaha Accela Code Enforcement (Active Feed & Historical Baseline)',
+        deduplicationBasis: 'Deduplicated by canonical (propertyId, caseNumber)',
+        disclaimer: CODE_ENFORCEMENT_LAYER_DISCLAIMER,
+        publicDataOnly: true,
+      },
+    };
+  }
+
+  // Non-silent bounded aggregation: when > input.limit (1,000) deduplicated cases
+  // match the viewport, switch to exact server-side grid clustering so
+  // SUM(cluster.count) === totalCasesInViewport and ZERO cases are omitted.
+  if (totalCasesInViewport > input.limit) {
+    const gridStep = getClusterGridStepDegrees(input.zoom);
+    const clusterRows = await db.$queryRaw<
       Array<{
-        totalCases: bigint | number;
+        gx: number;
+        gy: number;
+        count: bigint | number;
         activeCount: bigint | number;
         historicalCount: bigint | number;
+        centroidLat: number;
+        centroidLon: number;
+        west: number;
+        south: number;
+        east: number;
+        north: number;
       }>
     >(Prisma.sql`
       SELECT
-        COUNT(*)::bigint AS "totalCases",
+        FLOOR(d."latitude" / ${gridStep})::int AS "gx",
+        FLOOR(d."longitude" / ${gridStep})::int AS "gy",
+        COUNT(*)::bigint AS "count",
         COUNT(*) FILTER (WHERE d."isActive")::bigint AS "activeCount",
-        COUNT(*) FILTER (WHERE NOT d."isActive")::bigint AS "historicalCount"
+        COUNT(*) FILTER (WHERE NOT d."isActive")::bigint AS "historicalCount",
+        AVG(d."latitude")::double precision AS "centroidLat",
+        AVG(d."longitude")::double precision AS "centroidLon",
+        MIN(d."longitude")::double precision AS "west",
+        MIN(d."latitude")::double precision AS "south",
+        MAX(d."longitude")::double precision AS "east",
+        MAX(d."latitude")::double precision AS "north"
       FROM (
         SELECT DISTINCT ON (cv."propertyId", COALESCE(NULLIF(TRIM(cv."caseNumber"), ''), cv."id"))
+          p."latitude",
+          p."longitude",
           ${isActiveExpr} AS "isActive"
         FROM "code_violations" cv
         INNER JOIN "properties" p ON p."id" = cv."propertyId"
@@ -349,75 +441,113 @@ export async function queryCodeEnforcementMapLayer(
           cv."openedDate" DESC NULLS LAST,
           cv."id" ASC
       ) d
-    `),
-    db.$queryRaw<
-      Array<{
-        id: string;
-        propertyId: string;
-        parcelId: string;
-        address: string;
-        latitude: number;
-        longitude: number;
-        caseNumber: string | null;
-        isActive: boolean;
-        violationType: string;
-        caseType: string | null;
-        status: string;
-        enforcementStage: string | null;
-        activeFeedStatus: string;
-        isVacant: boolean;
-        hasDemoOrder: boolean;
-        openedDate: Date | null;
-        lastUpdatedSource: Date | null;
-        sourceName: string;
-      }>
-    >(Prisma.sql`
-      SELECT *
-      FROM (
-        SELECT DISTINCT ON (cv."propertyId", COALESCE(NULLIF(TRIM(cv."caseNumber"), ''), cv."id"))
-          cv."id",
-          cv."propertyId",
-          p."parcelId",
-          p."address",
-          p."latitude",
-          p."longitude",
-          cv."caseNumber",
-          ${isActiveExpr} AS "isActive",
-          cv."violationType",
-          cv."caseType",
-          cv."status",
-          cv."enforcementStage",
-          cv."activeFeedStatus",
-          cv."isVacant",
-          cv."hasDemoOrder",
-          cv."openedDate",
-          cv."lastUpdatedSource",
-          cv."sourceName"
-        FROM "code_violations" cv
-        INNER JOIN "properties" p ON p."id" = cv."propertyId"
-        WHERE ${whereSql}
-        ORDER BY
-          cv."propertyId",
-          COALESCE(NULLIF(TRIM(cv."caseNumber"), ''), cv."id"),
-          (${isActiveExpr}) DESC,
-          cv."lastUpdatedSource" DESC NULLS LAST,
-          cv."openedDate" DESC NULLS LAST,
-          cv."id" ASC
-      ) dedup
-      ORDER BY
-        dedup."isActive" DESC,
-        dedup."hasDemoOrder" DESC,
-        dedup."isVacant" DESC,
-        dedup."openedDate" DESC NULLS LAST,
-        dedup."parcelId" ASC,
-        dedup."id" ASC
-      LIMIT ${input.limit}
-    `),
-  ]);
+      GROUP BY 1, 2
+      ORDER BY "count" DESC, "gx" ASC, "gy" ASC
+    `);
 
-  const totalCasesInViewport = Number(countRows[0]?.totalCases ?? 0);
-  const activeCount = Number(countRows[0]?.activeCount ?? 0);
-  const historicalCount = Number(countRows[0]?.historicalCount ?? 0);
+    const clusters: MapCodeEnforcementClusterDTO[] = clusterRows.map((c) => ({
+      clusterId: `ce_${c.gx}_${c.gy}`,
+      count: Number(c.count),
+      activeCount: Number(c.activeCount),
+      historicalCount: Number(c.historicalCount),
+      centroidLat: Number(Number(c.centroidLat).toFixed(6)),
+      centroidLon: Number(Number(c.centroidLon).toFixed(6)),
+      bounds: {
+        west: Number(Number(c.west).toFixed(6)),
+        south: Number(Number(c.south).toFixed(6)),
+        east: Number(Number(c.east).toFixed(6)),
+        north: Number(Number(c.north).toFixed(6)),
+      },
+    }));
+
+    return {
+      zoomRequired: false,
+      minZoom: CODE_LAYER_MIN_ZOOM,
+      mode: input.mode,
+      displayMode: 'clusters',
+      bbox: input.bbox,
+      totalCasesInViewport,
+      returnedCount: totalCasesInViewport,
+      activeCount,
+      historicalCount,
+      truncated: false,
+      maxFeatures: input.limit,
+      notice: `Clustered view covering all ${totalCasesInViewport.toLocaleString()} deduplicated cases in view. Click any cluster or zoom in to inspect individual case markers.`,
+      clusters,
+      features: [],
+      publisherContext,
+      provenance: {
+        sourceName: 'City of Omaha Accela Code Enforcement (Active Feed & Historical Baseline)',
+        deduplicationBasis: 'Deduplicated by canonical (propertyId, caseNumber)',
+        disclaimer: CODE_ENFORCEMENT_LAYER_DISCLAIMER,
+        publicDataOnly: true,
+      },
+    };
+  }
+
+  const rows = await db.$queryRaw<
+    Array<{
+      id: string;
+      propertyId: string;
+      parcelId: string;
+      address: string;
+      latitude: number;
+      longitude: number;
+      caseNumber: string | null;
+      isActive: boolean;
+      violationType: string;
+      caseType: string | null;
+      status: string;
+      enforcementStage: string | null;
+      activeFeedStatus: string;
+      isVacant: boolean;
+      hasDemoOrder: boolean;
+      openedDate: Date | null;
+      lastUpdatedSource: Date | null;
+      sourceName: string;
+    }>
+  >(Prisma.sql`
+    SELECT *
+    FROM (
+      SELECT DISTINCT ON (cv."propertyId", COALESCE(NULLIF(TRIM(cv."caseNumber"), ''), cv."id"))
+        cv."id",
+        cv."propertyId",
+        p."parcelId",
+        p."address",
+        p."latitude",
+        p."longitude",
+        cv."caseNumber",
+        ${isActiveExpr} AS "isActive",
+        cv."violationType",
+        cv."caseType",
+        cv."status",
+        cv."enforcementStage",
+        cv."activeFeedStatus",
+        cv."isVacant",
+        cv."hasDemoOrder",
+        cv."openedDate",
+        cv."lastUpdatedSource",
+        cv."sourceName"
+      FROM "code_violations" cv
+      INNER JOIN "properties" p ON p."id" = cv."propertyId"
+      WHERE ${whereSql}
+      ORDER BY
+        cv."propertyId",
+        COALESCE(NULLIF(TRIM(cv."caseNumber"), ''), cv."id"),
+        (${isActiveExpr}) DESC,
+        cv."lastUpdatedSource" DESC NULLS LAST,
+        cv."openedDate" DESC NULLS LAST,
+        cv."id" ASC
+    ) dedup
+    ORDER BY
+      dedup."isActive" DESC,
+      dedup."hasDemoOrder" DESC,
+      dedup."isVacant" DESC,
+      dedup."openedDate" DESC NULLS LAST,
+      dedup."parcelId" ASC,
+      dedup."id" ASC
+    LIMIT ${input.limit}
+  `);
 
   const features: MapCodeEnforcementLayerFeatureDTO[] = rows.map((r) => ({
     id: r.id,
@@ -447,6 +577,7 @@ export async function queryCodeEnforcementMapLayer(
     zoomRequired: false,
     minZoom: CODE_LAYER_MIN_ZOOM,
     mode: input.mode,
+    displayMode: 'points',
     bbox: input.bbox,
     totalCasesInViewport,
     returnedCount: features.length,
@@ -454,6 +585,8 @@ export async function queryCodeEnforcementMapLayer(
     historicalCount,
     truncated: totalCasesInViewport > features.length,
     maxFeatures: input.limit,
+    notice: null,
+    clusters: [],
     features,
     publisherContext,
     provenance: {
@@ -687,7 +820,11 @@ export async function queryTaxSalesMapLayer(
   }
 
   const neighborhoodContainedIds = input.neighborhoodSlug
-    ? await resolveNeighborhoodContainedPropertyIds(db, input.neighborhoodSlug)
+    ? await resolveNeighborhoodContainedPropertyIds(
+        db,
+        input.neighborhoodSlug,
+        input.bbox
+      )
     : null;
 
   const whereClauses: Prisma.Sql[] = [

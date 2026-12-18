@@ -33,6 +33,7 @@ import {
   handleGetTaxSalesLayer,
   handleGetUnverified311Layer,
 } from '../layer-route-handlers';
+import { InMemorySlidingWindowLimiter } from '../rate-limit';
 import {
   DOGIS_2025_AERIAL_TILE_URL,
   resolveDogisAerialOverlayConfig,
@@ -419,6 +420,167 @@ async function runTests() {
     ]) {
       assert.ok(html.includes(text), `MapLayerControl missing "${text}"`);
     }
+  });
+
+  // 7. Non-Silent Code Enforcement Grid Clustering (>1,000 cases) & Overlay Notices
+  await test('Code enforcement switches to exact server-side grid clustering above 1,000 cases with zero silent omissions', async () => {
+    const denseMockDb = {
+      $queryRaw: async (sql: { strings?: string[] }) => {
+        const text = (sql?.strings ?? []).join('?');
+        if (text.includes('AS "totalCases"')) {
+          return [{ totalCases: BigInt(3637), activeCount: BigInt(412), historicalCount: BigInt(3225) }];
+        }
+        if (text.includes('AS "centroidLat"')) {
+          return [
+            {
+              gx: 6875,
+              gy: -16000,
+              count: BigInt(2100),
+              activeCount: BigInt(250),
+              historicalCount: BigInt(1850),
+              centroidLat: 41.262,
+              centroidLon: -95.965,
+              west: -95.98,
+              south: 41.255,
+              east: -95.95,
+              north: 41.27,
+            },
+            {
+              gx: 6876,
+              gy: -15999,
+              count: BigInt(1537),
+              activeCount: BigInt(162),
+              historicalCount: BigInt(1375),
+              centroidLat: 41.275,
+              centroidLon: -95.955,
+              west: -95.96,
+              south: 41.27,
+              east: -95.94,
+              north: 41.285,
+            },
+          ];
+        }
+        return [];
+      },
+      ingestionRun: { findFirst: async () => null },
+    } as unknown as PrismaClient;
+
+    const res = await handleGetCodeEnforcementLayer(
+      new Request('http://localhost:3000/api/map/layers/code-enforcement?bbox=-96.02,41.24,-95.93,41.29&zoom=13.5&mode=all'),
+      { db: denseMockDb, skipRateLimit: true }
+    );
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.displayMode, 'clusters');
+    assert.equal(body.totalCasesInViewport, 3637);
+    assert.equal(body.returnedCount, 3637);
+    assert.equal(body.truncated, false);
+    assert.equal(body.features.length, 0);
+    assert.equal(body.clusters.length, 2);
+    const sumCounts = body.clusters.reduce(
+      (acc: number, c: { count: number }) => acc + c.count,
+      0
+    );
+    assert.equal(sumCounts, 3637, 'Cluster counts must sum to exact viewport total');
+    assert.ok(body.notice && body.notice.includes('3,637'));
+
+    // Verify MapLayerControl displays cluster notice and 311/tax-sale truncation notices explicitly
+    const html = renderToStaticMarkup(
+      React.createElement(MapLayerControl, {
+        open: true,
+        onToggleOpen: () => {},
+        layers: {
+          basemap: 'street',
+          parcels: false,
+          codeEnforcement: true,
+          codeMode: 'all',
+          unverified311: true,
+          taxSales: true,
+          taxSaleYear: '',
+          minTaxSaleAmount: '',
+          neighborhoods: true,
+        },
+        onChangeLayers: () => {},
+        aerialConfig: resolveDogisAerialOverlayConfig({}),
+        parcelsData: null,
+        parcelsLoading: false,
+        codeData: body,
+        codeLoading: false,
+        hotline311Data: {
+          zoomRequired: false,
+          minZoom: 12.5,
+          bbox: { west: -96.1, south: 41.2, east: -95.9, north: 41.3 },
+          totalReportsInViewport: 521,
+          returnedCount: 500,
+          truncated: true,
+          maxFeatures: 500,
+          features: [],
+          provenance: {
+            layerLabel: 'Unverified 311 Reports — 0 Score Points',
+            sourceName: 'Omaha 311',
+            scoreContribution: 0,
+            disclaimer: 'Unverified',
+            publicDataOnly: true,
+          },
+        },
+        hotline311Loading: false,
+        taxSalesData: {
+          bbox: { west: -96.1, south: 41.2, east: -95.9, north: 41.3 },
+          totalRecordsInViewport: 620,
+          returnedCount: 500,
+          truncated: true,
+          maxFeatures: 500,
+          availableYears: ['2024'],
+          features: [],
+          provenance: {
+            sourceName: 'Douglas County Treasurer',
+            historicalDisclaimer: 'Historical only',
+            publicDataOnly: true,
+          },
+        },
+        taxSalesLoading: false,
+      })
+    );
+    assert.ok(html.includes('Clustered view covering all 3,637'));
+    assert.ok(html.includes('Showing 500 of 521 unverified 311 reports'));
+    assert.ok(html.includes('Showing 500 of 620 historical tax-sale records'));
+    assert.ok(html.includes('Registered associations may overlap'));
+  });
+
+  // 8. Per-IP Sliding-Window Rate Limiting on Public Map Endpoints (Zero DB Writes)
+  await test('Public map routes enforce bounded per-IP rate limiting with HTTP 429 and Retry-After', async () => {
+    const limiter = new InMemorySlidingWindowLimiter();
+    const rule = { bucket: 'test_map', maxRequests: 2, windowMs: 60_000 };
+    assert.equal(limiter.check('10.0.0.1', rule, 1000).allowed, true);
+    assert.equal(limiter.check('10.0.0.1', rule, 2000).allowed, true);
+    const blocked = limiter.check('10.0.0.1', rule, 3000);
+    assert.equal(blocked.allowed, false);
+    assert.ok(blocked.retryAfterSeconds >= 57);
+    // Separate IP remains unaffected
+    assert.equal(limiter.check('10.0.0.2', rule, 3000).allowed, true);
+    // Window expiry restores access
+    assert.equal(limiter.check('10.0.0.1', rule, 62_000).allowed, true);
+
+    // Verify route handler returns HTTP 429 + Retry-After when limiter rejects
+    const exhaustedLimiter = new InMemorySlidingWindowLimiter();
+    for (let i = 0; i < 90; i++) {
+      exhaustedLimiter.check('203.0.113.7', {
+        bucket: 'map_layers',
+        maxRequests: 90,
+        windowMs: 60_000,
+      });
+    }
+    const throttledRes = await handleGetCodeEnforcementLayer(
+      new Request(
+        'http://localhost:3000/api/map/layers/code-enforcement?bbox=-96.0,41.25,-95.95,41.33&zoom=14',
+        { headers: { 'x-forwarded-for': '203.0.113.7' } }
+      ),
+      { rateLimiter: exhaustedLimiter }
+    );
+    assert.equal(throttledRes.status, 429);
+    assert.ok(Number(throttledRes.headers.get('retry-after')) >= 1);
+    const errBody = await throttledRes.json();
+    assert.equal(errBody.code, 'RATE_LIMITED');
   });
 
   console.log(`\nAll ${passed} Stage 20b.5 Phase 3 offline layer tests passed!`);
