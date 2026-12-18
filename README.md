@@ -62,3 +62,11 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 - **Database & ORM**: Prisma ORM with PostgreSQL (`prisma/schema.prisma`)
 - **Scoring Engine**: Pure deterministic rule engine (`src/lib/scoring/engine.ts`) driven by centralized configuration (`src/lib/scoring/scoring.config.ts`)
 - **Provenance Pipeline**: Abstract adapter architecture (`src/lib/ingestion/`) preserving immutable `SourceRecord` raw JSON payloads
+
+---
+
+## Map Explorer, Imagery Licensing & Production Notes
+
+- **DOGIS / EagleView Aerial Imagery (Disabled by Default):** County aerial imagery (`2025_Douglas_County_NE_Imagery`) is **disabled by default** whenever `NEXT_PUBLIC_ENABLE_DOGIS_AERIAL` is unset or not strictly `"true"`. This fail-closed gate disables aerial tiles across the `/map` aerial basemap toggle, sidebar property cards, property preview drawer, and `/properties/[id]` detail pages (rendering a clean neutral fallback instead). Because public ArcGIS tile availability does not grant written commercial web-display rights for EagleView-captured orthoimagery, keep `NEXT_PUBLIC_ENABLE_DOGIS_AERIAL` unset/`false` in public environments until written authorization from Douglas County GIS (DOGIS) / EagleView is obtained.
+- **Basemap Provider:** DEV/MVP defaults to `OpenFreeMap` (`NEXT_PUBLIC_MAP_BASEMAP_PROVIDER="openfreemap"`). Production deployments should configure self-hosted Protomaps (`NEXT_PUBLIC_MAP_BASEMAP_PROVIDER="protomaps"` + `NEXT_PUBLIC_MAP_STYLE_URL`) or a commercial vector-tile SLA.
+- **Public Map API Rate Limiting:** `/api/map/*` routes enforce a best-effort per-IP in-memory sliding-window limiter (`src/lib/map/rate-limit.ts`) with zero database writes. Because in-memory buckets reset on process restart and do not coordinate across horizontally scaled or serverless instances, multi-instance production deployments should add an edge or distributed rate limiter (e.g. WAF / Redis).

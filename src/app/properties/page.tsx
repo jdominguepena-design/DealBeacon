@@ -21,6 +21,7 @@ import {
   getPaginationWindow,
 } from '@/lib/properties/filter-helpers';
 import { parseDiscoveryFilterParams } from '@/lib/properties/discovery-query';
+import { buildMapUrlFromDiscoveryParams } from '@/lib/map/url-state';
 import { buildDirectoryCodeFreshnessContext } from '@/lib/code-enforcement/freshness';
 import { getOptionalSessionUser } from '@/lib/auth';
 import { getSavedStatusMapForProperties } from '@/lib/repositories/investor-research-repository';
@@ -29,7 +30,7 @@ import type {
   LeadStatus,
   PriorityLevel,
 } from '@/types';
-import { AlertCircle, AlertTriangle, ChevronLeft, ChevronRight } from 'lucide-react';
+import { AlertCircle, AlertTriangle, ChevronLeft, ChevronRight, Map as MapIcon } from 'lucide-react';
 
 export const dynamic = 'force-dynamic';
 
@@ -105,6 +106,7 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
     }
   }
   const currentDirectoryUrl = buildDiscoveryUrl(params, { page: meta.page });
+  const mapViewUrl = buildMapUrlFromDiscoveryParams(params);
 
   const startIdx =
     meta.totalRecords === 0 ? 0 : (meta.page - 1) * meta.pageSize + 1;
@@ -147,6 +149,13 @@ export default async function PropertiesPage({ searchParams }: PropertiesPagePro
               </span>
             )}
           </div>
+          <Link
+            href={mapViewUrl}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-navy hover:bg-brand-navy-hover text-white text-xs font-semibold shadow-xs transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1"
+          >
+            <MapIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Map View</span>
+          </Link>
           <DataNoticePopover
             label="Data Notice"
             align="right"

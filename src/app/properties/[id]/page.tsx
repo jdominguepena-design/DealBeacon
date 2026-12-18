@@ -7,6 +7,7 @@ import {
   Building,
   ExternalLink,
   Layers,
+  MapPin,
   ChevronRight,
 } from 'lucide-react';
 import { HotlineReportsCard } from '@/components/detail/HotlineReportsCard';
@@ -18,6 +19,7 @@ import { OpportunityScoreCard } from '@/components/detail/OpportunityScoreCard';
 import { PropertyTimelineRail } from '@/components/detail/PropertyTimelineRail';
 import { InvestorResearchPanel } from '@/components/research/InvestorResearchPanel';
 import { SignalScorePill } from '@/components/scoring/SignalScorePill';
+import { PropertyImageFrame } from '@/components/imagery/PropertyImageFrame';
 import { getOptionalSessionUser } from '@/lib/auth';
 import {
   getSavedPropertyForUser,
@@ -137,71 +139,99 @@ export default async function PropertyDetailPage({
       {/* Executive Property Overview Header Card */}
       <section
         aria-label="Property Summary Header"
-        className="bg-white border border-slate-200 border-t-[3px] border-t-brand-navy rounded-xl p-5 sm:p-6 shadow-[0_1px_2px_rgba(15,23,42,0.04)] space-y-4"
+        className="bg-white border border-slate-200 border-t-[3px] border-t-brand-navy rounded-xl p-5 sm:p-6 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
       >
-        {/* Top Identifier & Signal Pills */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold px-2.5 py-1 rounded-md bg-slate-100 text-slate-800 border border-slate-200">
-            {formatDisplayPropertyType(property.propertyType)}
-          </span>
-          <CopyPinButton parcelId={property.parcelId} />
-          <OmahaJurisdictionBadge />
-          <a
-            href="#opportunity-score"
-            className="rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1"
-            aria-label="Jump to Opportunity Signal Score breakdown"
-          >
-            <SignalScorePill summary={property.opportunityScoreSummary} />
-          </a>
-          {property.codeEnforcementSummary?.primaryBadge && (
-            <CodeEnforcementProvenanceBadge
-              badge={property.codeEnforcementSummary.primaryBadge}
-            />
-          )}
-          {property.hasTaxSaleRecord && (
-            <TaxSaleSnapshotBadge taxYears={property.taxSaleYears} />
-          )}
-          {property.hasPropertyConditionComplaint && <UnverifiedHotlineBadge />}
-        </div>
-
-        {/* Address Title & Authoritative County Action Links */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight break-words">
-              {hasAuthoritativeAddress ? (
-                property.address
-              ) : (
-                <span className="italic text-slate-500">Address not assigned</span>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
+          <div className="lg:col-span-7 space-y-4 min-w-0">
+            {/* Top Identifier & Signal Pills */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold px-2.5 py-1 rounded-md bg-slate-100 text-slate-800 border border-slate-200">
+                {formatDisplayPropertyType(property.propertyType)}
+              </span>
+              <CopyPinButton parcelId={property.parcelId} />
+              <OmahaJurisdictionBadge />
+              <a
+                href="#opportunity-score"
+                className="rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1"
+                aria-label="Jump to Opportunity Signal Score breakdown"
+              >
+                <SignalScorePill summary={property.opportunityScoreSummary} />
+              </a>
+              {property.codeEnforcementSummary?.primaryBadge && (
+                <CodeEnforcementProvenanceBadge
+                  badge={property.codeEnforcementSummary.primaryBadge}
+                />
               )}
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-600 mt-1">
-              {property.city}, {property.state} {property.zip || ''} · Douglas County
-            </p>
+              {property.hasTaxSaleRecord && (
+                <TaxSaleSnapshotBadge taxYears={property.taxSaleYears} />
+              )}
+              {property.hasPropertyConditionComplaint && <UnverifiedHotlineBadge />}
+            </div>
+
+            {/* Address Title */}
+            <div className="min-w-0">
+              <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight break-words">
+                {hasAuthoritativeAddress ? (
+                  property.address
+                ) : (
+                  <span className="italic text-slate-500">Address not assigned</span>
+                )}
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-600 mt-1">
+                {property.city}, {property.state} {property.zip || ''} · Douglas County
+              </p>
+            </div>
+
+            {/* Authoritative County Action Links & Map Explorer Jump */}
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              {property.assessorUrl && (
+                <a
+                  href={property.assessorUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-brand-navy hover:bg-brand-navy-hover text-white font-semibold text-xs transition shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+                >
+                  <span>County Assessor Beacon</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                </a>
+              )}
+              {property.treasurerUrl && (
+                <a
+                  href={property.treasurerUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 font-semibold text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+                >
+                  <span>Treasurer Tax Info</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                </a>
+              )}
+              <Link
+                href={
+                  property.latitude !== null && property.longitude !== null
+                    ? `/map?selected=${encodeURIComponent(property.id)}&zoom=17&bbox=${(
+                        property.longitude - 0.0025
+                      ).toFixed(6)},${(property.latitude - 0.0018).toFixed(6)},${(
+                        property.longitude + 0.0025
+                      ).toFixed(6)},${(property.latitude + 0.0018).toFixed(6)}`
+                    : `/map?selected=${encodeURIComponent(property.id)}`
+                }
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-800 border border-slate-200 font-semibold text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+              >
+                <MapPin className="w-3.5 h-3.5 text-brand-navy shrink-0" aria-hidden="true" />
+                <span>View on Map</span>
+              </Link>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {property.assessorUrl && (
-              <a
-                href={property.assessorUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-brand-navy hover:bg-brand-navy-hover text-white font-semibold text-xs transition shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-              >
-                <span>County Assessor Beacon</span>
-                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              </a>
-            )}
-            {property.treasurerUrl && (
-              <a
-                href={property.treasurerUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 font-semibold text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-              >
-                <span>Treasurer Tax Info</span>
-                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              </a>
-            )}
+          {/* Verified Parcel-Centered DOGIS Aerial View */}
+          <div className="lg:col-span-5 min-w-0">
+            <PropertyImageFrame
+              imagery={property.imagery}
+              address={hasAuthoritativeAddress ? property.address : `PIN ${property.parcelId}`}
+              variant="detail"
+              lazy={false}
+            />
           </div>
         </div>
       </section>

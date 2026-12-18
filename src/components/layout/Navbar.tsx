@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import {
   Compass,
   Building2,
+  Map as MapIcon,
   Bookmark,
   ShieldAlert,
   LayoutGrid,
@@ -73,6 +74,7 @@ export function Navbar({
   const baseNavLinks = [
     { href: '/', label: 'Overview', shortLabel: 'Overview', icon: LayoutGrid, exact: true },
     { href: '/properties', label: 'Explore Properties', shortLabel: 'Properties', icon: Building2, exact: false },
+    { href: '/map', label: 'Map Explorer', shortLabel: 'Map', icon: MapIcon, exact: false },
     { href: '/saved', label: 'Saved', shortLabel: 'Saved', icon: Bookmark, exact: false },
   ];
 
@@ -84,7 +86,7 @@ export function Navbar({
       ]
     : baseNavLinks;
 
-  const mobileGridClass = navLinks.length === 4 ? 'grid-cols-4' : 'grid-cols-3';
+  const mobileGridClass = navLinks.length >= 5 ? 'grid-cols-5' : 'grid-cols-4';
 
   return (
     <header className="bg-white/95 backdrop-blur-sm border-b border-slate-200 sticky top-0 z-40">
