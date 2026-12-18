@@ -340,13 +340,16 @@ async function runTests() {
           lastScoredAt: '2026-12-16T00:00:00Z',
         },
         scoreState: 'LOW',
-        imagery: resolvePropertyImagery({
-          propertyId: 'prop-scored-0',
-          parcelId: '0100000001',
-          latitude: 41.261,
-          longitude: -95.969,
-          preset: 'card',
-        }),
+        imagery: resolvePropertyImagery(
+          {
+            propertyId: 'prop-scored-0',
+            parcelId: '0100000001',
+            latitude: 41.261,
+            longitude: -95.969,
+            preset: 'card',
+          },
+          { NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: 'true' }
+        ),
         owner: null,
       },
       {
@@ -386,13 +389,16 @@ async function runTests() {
           lastScoredAt: '2026-12-16T00:00:00Z',
         },
         scoreState: 'NOT_RANKED',
-        imagery: resolvePropertyImagery({
-          propertyId: 'prop-not-ranked',
-          parcelId: '2428240001',
-          latitude: 41.257,
-          longitude: -95.94,
-          preset: 'card',
-        }),
+        imagery: resolvePropertyImagery(
+          {
+            propertyId: 'prop-not-ranked',
+            parcelId: '2428240001',
+            latitude: 41.257,
+            longitude: -95.94,
+            preset: 'card',
+          },
+          {}
+        ),
         owner: null,
       },
     ];
@@ -433,7 +439,11 @@ async function runTests() {
     assert.ok(sidebarHtml.includes('6,560'), 'Independent server-side pagination rendered');
     assert.ok(
       sidebarHtml.includes('County Aerial View — DOGIS, Spring 2025'),
-      'Sidebar cards render verified DOGIS Spring 2025 attribution'
+      'Sidebar card with explicit opt-in renders DOGIS Spring 2025 attribution'
+    );
+    assert.ok(
+      sidebarHtml.includes('No Verified Imagery Available'),
+      'Sidebar card with default-disabled imagery renders neutral fallback cleanly'
     );
     assert.ok(
       !sidebarHtml.includes('<img '),

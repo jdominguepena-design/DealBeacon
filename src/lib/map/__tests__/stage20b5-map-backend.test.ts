@@ -939,17 +939,17 @@ async function runTests() {
     assert.equal(body.stack.totalParcelsAtCoordinate, 2);
     assert.equal(body.stack.hasMultipleParcels, true);
     assert.equal(body.stack.siblings.items.length, 2);
-    assert.equal(body.imagery.status, 'AVAILABLE');
-    assert.equal(body.imagery.provider, 'DOGIS_COUNTY_AERIAL');
-    assert.equal(body.imagery.label, 'County Aerial View — DOGIS, Spring 2025');
+    // Default environment (NEXT_PUBLIC_ENABLE_DOGIS_AERIAL unset) must fail closed to UNAVAILABLE
+    assert.equal(body.imagery.status, 'UNAVAILABLE');
+    assert.equal(body.imagery.provider, 'NONE');
     assert.equal(body.imagery.isMultiParcelStack, true);
-    assert.equal(body.imagery.isParcelOutlineShown, true);
+    assert.equal(body.imagery.viewport, null);
     assert.equal(body.provenance.publicDataOnly, true);
     assertNoForbiddenKeysDeep(body);
   });
 
   // 8. Basemap & gated DOGIS aerial provider config
-  await test('Basemap config defaults to OpenFreeMap, supports Protomaps, and gates DOGIS aerial by default', () => {
+  await test('Basemap config defaults to OpenFreeMap, supports Protomaps, and disables DOGIS aerial unless explicitly true', () => {
     const def = resolveBasemapProviderConfig({});
     assert.equal(def.provider, 'openfreemap');
     assert.equal(def.styleUrl, OPENFREEMAP_DEFAULT_STYLE_URL);
@@ -963,9 +963,11 @@ async function runTests() {
     assert.equal(proto.provider, 'protomaps');
     assert.equal(proto.styleUrl, 'https://cdn.example.com/omaha-style.json');
 
+    // Unset, false, or non-"true" values must keep DOGIS aerial disabled
     const aerialDefault = resolveDogisAerialOverlayConfig({});
-    assert.equal(aerialDefault.enabled, true);
-    assert.equal(aerialDefault.permissionsVerified, true);
+    assert.equal(aerialDefault.enabled, false);
+    assert.equal(aerialDefault.permissionsVerified, false);
+    assert.equal(aerialDefault.tileUrlTemplate, null);
 
     const aerialDisabled = resolveDogisAerialOverlayConfig({
       NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: 'false',
@@ -973,11 +975,21 @@ async function runTests() {
     assert.equal(aerialDisabled.enabled, false);
     assert.equal(aerialDisabled.permissionsVerified, false);
 
-    const aerialCustom = resolveDogisAerialOverlayConfig({
+    const aerialNonTrue = resolveDogisAerialOverlayConfig({
+      NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: '1',
       NEXT_PUBLIC_DOGIS_AERIAL_TILE_URL: 'https://tiles.example.org/dogis/{z}/{y}/{x}.png',
     });
-    assert.equal(aerialCustom.enabled, true);
-    assert.equal(aerialCustom.tileUrlTemplate, 'https://tiles.example.org/dogis/{z}/{y}/{x}.png');
+    assert.equal(aerialNonTrue.enabled, false);
+    assert.equal(aerialNonTrue.tileUrlTemplate, null);
+
+    // Only explicit "true" enables DOGIS aerial
+    const aerialEnabled = resolveDogisAerialOverlayConfig({
+      NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: 'true',
+      NEXT_PUBLIC_DOGIS_AERIAL_TILE_URL: 'https://tiles.example.org/dogis/{z}/{y}/{x}.png',
+    });
+    assert.equal(aerialEnabled.enabled, true);
+    assert.equal(aerialEnabled.permissionsVerified, true);
+    assert.equal(aerialEnabled.tileUrlTemplate, 'https://tiles.example.org/dogis/{z}/{y}/{x}.png');
   });
 
   console.log(`\nAll ${passed} Stage 20b.5 Phase 1 offline tests passed!`);

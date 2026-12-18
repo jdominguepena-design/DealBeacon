@@ -367,16 +367,22 @@ async function runTests() {
     assert.ok(taxBody.provenance.historicalDisclaimer.includes('Does NOT establish current tax delinquency'));
   });
 
-  // 6. Verified DOGIS Aerial Config & MapLayerControl SSR Rendering
-  await test('DOGIS 2025 aerial config & MapLayerControl render active toggles, disclaimers, and disabled future layers', () => {
+  // 6. Gated DOGIS Aerial Config (Disabled by Default) & MapLayerControl SSR Rendering
+  await test('DOGIS 2025 aerial config defaults disabled unless explicitly true, and MapLayerControl renders active toggles, disclaimers, and disabled future layers', () => {
     const aerialDefault = resolveDogisAerialOverlayConfig({});
-    assert.equal(aerialDefault.enabled, true);
-    assert.equal(aerialDefault.tileUrlTemplate, DOGIS_2025_AERIAL_TILE_URL);
+    assert.equal(aerialDefault.enabled, false);
+    assert.equal(aerialDefault.tileUrlTemplate, null);
 
     const aerialDisabled = resolveDogisAerialOverlayConfig({
       NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: 'false',
     });
     assert.equal(aerialDisabled.enabled, false);
+
+    const aerialEnabled = resolveDogisAerialOverlayConfig({
+      NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: 'true',
+    });
+    assert.equal(aerialEnabled.enabled, true);
+    assert.equal(aerialEnabled.tileUrlTemplate, DOGIS_2025_AERIAL_TILE_URL);
 
     const html = renderToStaticMarkup(
       React.createElement(MapLayerControl, {

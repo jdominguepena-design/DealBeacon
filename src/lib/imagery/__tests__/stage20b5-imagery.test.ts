@@ -92,16 +92,47 @@ async function runTests() {
 
   console.log('Running Stage 20b.5 Phase 4 Property Imagery offline tests...\n');
 
-  await test('Provider registry enables only verified DOGIS aerial and keeps Mapillary & Google Street View hard-disabled', () => {
-    const providers = listRegisteredImageryProviders({
+  await test('Provider registry defaults to all imagery disabled when unset, enables DOGIS only on exact true, and keeps Mapillary & Google Street View hard-disabled', () => {
+    const defaultProviders = listRegisteredImageryProviders({
       MAPILLARY_ACCESS_TOKEN: 'fake-token-must-be-ignored',
       GOOGLE_MAPS_API_KEY: 'fake-key-must-be-ignored',
     });
-    assert.equal(providers.length, 3);
+    assert.equal(defaultProviders.length, 3);
+    for (const p of defaultProviders) {
+      assert.equal(p.enabled, false, `Provider ${p.providerId} must be disabled by default`);
+    }
+    assert.equal(dogisCountyAerialAdapter.isEnabled({}), false);
+    assert.equal(dogisCountyAerialAdapter.isEnabled({ NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: '' }), false);
+    assert.equal(dogisCountyAerialAdapter.isEnabled({ NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: 'false' }), false);
+    assert.equal(dogisCountyAerialAdapter.isEnabled({ NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: '1' }), false);
+    assert.equal(dogisCountyAerialAdapter.isEnabled({ NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: 'TRUE' }), false);
 
-    const dogis = providers.find((p) => p.providerId === 'DOGIS_COUNTY_AERIAL');
-    const mapillary = providers.find((p) => p.providerId === 'MAPILLARY');
-    const gsv = providers.find((p) => p.providerId === 'GOOGLE_STREET_VIEW');
+    // Default resolution across card, preview, and detail presets must fail closed to UNAVAILABLE
+    for (const preset of ['card', 'preview', 'detail'] as const) {
+      const disabledDefault = resolvePropertyImagery(
+        {
+          propertyId: 'prop_default_off',
+          parcelId: '1234560001',
+          latitude: 41.2965,
+          longitude: -95.9858,
+          geometryGeoJson: SAMPLE_RESIDENTIAL_POLYGON,
+          preset,
+        },
+        {}
+      );
+      assert.equal(disabledDefault.status, 'UNAVAILABLE');
+      assert.equal(disabledDefault.provider, 'NONE');
+      assert.equal(disabledDefault.viewport, null);
+    }
+
+    const enabledProviders = listRegisteredImageryProviders({
+      NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: 'true',
+      MAPILLARY_ACCESS_TOKEN: 'fake-token-must-be-ignored',
+      GOOGLE_MAPS_API_KEY: 'fake-key-must-be-ignored',
+    });
+    const dogis = enabledProviders.find((p) => p.providerId === 'DOGIS_COUNTY_AERIAL');
+    const mapillary = enabledProviders.find((p) => p.providerId === 'MAPILLARY');
+    const gsv = enabledProviders.find((p) => p.providerId === 'GOOGLE_STREET_VIEW');
 
     assert.ok(dogis && dogis.enabled === true && dogis.permissionsVerified === true);
     assert.equal(dogis.requiresPaidApiOrKey, false);
@@ -113,15 +144,19 @@ async function runTests() {
     assert.equal(googleStreetViewAdapter.isEnabled(), false);
   });
 
-  await test('DOGIS parcel aerial frames residential, large vacant land, and multipart polygons with bounded tiles and exact attribution', () => {
-    const residential = resolvePropertyImagery({
-      propertyId: 'prop_res_1',
-      parcelId: '1234560001',
-      latitude: 41.2965,
-      longitude: -95.9858,
-      geometryGeoJson: SAMPLE_RESIDENTIAL_POLYGON,
-      preset: 'card',
-    });
+  await test('DOGIS parcel aerial frames residential, large vacant land, and multipart polygons with bounded tiles and exact attribution when explicitly enabled', () => {
+    const enabledEnv = { NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: 'true' };
+    const residential = resolvePropertyImagery(
+      {
+        propertyId: 'prop_res_1',
+        parcelId: '1234560001',
+        latitude: 41.2965,
+        longitude: -95.9858,
+        geometryGeoJson: SAMPLE_RESIDENTIAL_POLYGON,
+        preset: 'card',
+      },
+      enabledEnv
+    );
 
     assert.equal(residential.status, 'AVAILABLE');
     assert.equal(residential.provider, 'DOGIS_COUNTY_AERIAL');
@@ -148,14 +183,17 @@ async function runTests() {
     }
 
     // Large vacant tract must automatically zoom out below residential zoom so full parcel fits
-    const vacant = resolvePropertyImagery({
-      propertyId: 'prop_vacant_1',
-      parcelId: '9988770001',
-      latitude: 41.282,
-      longitude: -96.037,
-      geometryGeoJson: SAMPLE_LARGE_VACANT_TRACT,
-      preset: 'detail',
-    });
+    const vacant = resolvePropertyImagery(
+      {
+        propertyId: 'prop_vacant_1',
+        parcelId: '9988770001',
+        latitude: 41.282,
+        longitude: -96.037,
+        geometryGeoJson: SAMPLE_LARGE_VACANT_TRACT,
+        preset: 'detail',
+      },
+      enabledEnv
+    );
     assert.equal(vacant.status, 'AVAILABLE');
     assert.ok(vacant.viewport && residential.viewport);
     assert.ok(
@@ -181,27 +219,34 @@ async function runTests() {
   });
 
   await test('Condo / multi-parcel stacks note shared building footprint and centroid-only fallback sets MEDIUM confidence', () => {
-    const condo = resolvePropertyImagery({
-      propertyId: 'prop_condo_405',
-      parcelId: '0604000101',
-      latitude: 41.254012,
-      longitude: -95.945118,
-      geometryGeoJson: SAMPLE_RESIDENTIAL_POLYGON,
-      preset: 'preview',
-      isMultiParcelStack: true,
-    });
+    const enabledEnv = { NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: 'true' };
+    const condo = resolvePropertyImagery(
+      {
+        propertyId: 'prop_condo_405',
+        parcelId: '0604000101',
+        latitude: 41.254012,
+        longitude: -95.945118,
+        geometryGeoJson: SAMPLE_RESIDENTIAL_POLYGON,
+        preset: 'preview',
+        isMultiParcelStack: true,
+      },
+      enabledEnv
+    );
     assert.equal(condo.status, 'AVAILABLE');
     assert.equal(condo.isMultiParcelStack, true);
     assert.ok(condo.disclaimerText.toLowerCase().includes('shared'));
 
-    const centroidOnly = resolvePropertyImagery({
-      propertyId: 'prop_centroid_only',
-      parcelId: '5555550001',
-      latitude: 41.261,
-      longitude: -95.969,
-      geometryGeoJson: null,
-      preset: 'card',
-    });
+    const centroidOnly = resolvePropertyImagery(
+      {
+        propertyId: 'prop_centroid_only',
+        parcelId: '5555550001',
+        latitude: 41.261,
+        longitude: -95.969,
+        geometryGeoJson: null,
+        preset: 'card',
+      },
+      enabledEnv
+    );
     assert.equal(centroidOnly.status, 'AVAILABLE');
     assert.equal(centroidOnly.matchMethod, 'CANONICAL_PARCEL_CENTROID');
     assert.equal(centroidOnly.matchConfidence, 'MEDIUM');
@@ -357,15 +402,19 @@ async function runTests() {
   });
 
   await test('PropertyImageFrame SSR renders zero <img> tags on lazy cards until in-view, and renders attribution + outline + neutral fallback cleanly', () => {
-    const asset = resolvePropertyImagery({
-      propertyId: 'prop_ssr_1',
-      parcelId: '1234560001',
-      latitude: 41.2965,
-      longitude: -95.9858,
-      geometryGeoJson: SAMPLE_RESIDENTIAL_POLYGON,
-      preset: 'card',
-      isMultiParcelStack: true,
-    });
+    const enabledEnv = { NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: 'true' };
+    const asset = resolvePropertyImagery(
+      {
+        propertyId: 'prop_ssr_1',
+        parcelId: '1234560001',
+        latitude: 41.2965,
+        longitude: -95.9858,
+        geometryGeoJson: SAMPLE_RESIDENTIAL_POLYGON,
+        preset: 'card',
+        isMultiParcelStack: true,
+      },
+      enabledEnv
+    );
 
     // Lazy card SSR must mount ZERO <img> tags before IntersectionObserver fires
     const lazyCardHtml = renderToStaticMarkup(
@@ -382,14 +431,17 @@ async function runTests() {
     assert.ok(lazyCardHtml.includes('Shared Building Footprint'));
 
     // Detail variant (lazy=false) renders direct dcgis.org tiles, attribution, outline toggle, and non-street-photo caveat
-    const detailAsset = resolvePropertyImagery({
-      propertyId: 'prop_ssr_1',
-      parcelId: '1234560001',
-      latitude: 41.2965,
-      longitude: -95.9858,
-      geometryGeoJson: SAMPLE_RESIDENTIAL_POLYGON,
-      preset: 'detail',
-    });
+    const detailAsset = resolvePropertyImagery(
+      {
+        propertyId: 'prop_ssr_1',
+        parcelId: '1234560001',
+        latitude: 41.2965,
+        longitude: -95.9858,
+        geometryGeoJson: SAMPLE_RESIDENTIAL_POLYGON,
+        preset: 'detail',
+      },
+      enabledEnv
+    );
     const detailHtml = renderToStaticMarkup(
       React.createElement(PropertyImageFrame, {
         imagery: detailAsset,

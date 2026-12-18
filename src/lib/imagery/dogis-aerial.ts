@@ -1,14 +1,16 @@
 /**
- * Verified Douglas County GIS (DOGIS) Spring 2025 County Aerial Imagery Adapter.
+ * Opt-In Douglas County GIS (DOGIS) Spring 2025 County Aerial Imagery Adapter.
  *
- * Verified Source & Reuse Record (Stage 20b.5 Phase 4):
+ * Legal & Licensing Gate (Stage 20b.5 Audit):
  * - Service: `https://dcgis.org/server/rest/services/2025_Douglas_County_NE_Imagery/MapServer`
  * - ArcGIS `iteminfo`: 1" orthoimagery of Douglas County NE captured by Eagleview
- *   between March 13-25, 2025 (EPSG:3857 256x256 cached tiles, capabilities: TilesOnly,Tilemap).
- * - Verified HTTP access: Direct browser tile requests return HTTP 200 image/jpeg with
- *   dynamic CORS (`Access-Control-Allow-Origin` + `Vary: Origin`) and
- *   `Cache-Control: must-revalidate,max-age=0,public`.
- * - Reuse & Compliance Policy:
+ *   between March 13-25, 2025 (`licenseInfo: ""`, `copyrightText: ""`, `TilesOnly,Tilemap`).
+ * - Because public technical access (`HTTP 200` + CORS) does NOT constitute explicit
+ *   written commercial web-app authorization for EagleView-captured county imagery,
+ *   this adapter is **DISABLED BY DEFAULT** when `NEXT_PUBLIC_ENABLE_DOGIS_AERIAL`
+ *   is unset. Only an explicit `NEXT_PUBLIC_ENABLE_DOGIS_AERIAL=true` enables it
+ *   (controlling basemap, sidebar cards, preview drawer, and detail pages together).
+ * - When explicitly enabled after written authorization:
  *   1. Direct browser tile display only — zero bulk downloading, zero server-side
  *      image caching/proxying, zero redistribution of downloaded tiles.
  *   2. Explicit attribution on every view: "County Aerial View — DOGIS, Spring 2025".
