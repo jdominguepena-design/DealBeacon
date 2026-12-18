@@ -4,10 +4,12 @@
  * Approved Stage 20b.5 architecture:
  * - Default DEV/MVP vector basemap: OpenFreeMap (MIT styles + ODbL OSM data, zero API key).
  * - Production-ready self-hosted option: Protomaps PMTiles via environment configuration.
- * - Optional DOGIS county aerial overlay: gated until live tile access and usage
- *   permissions are explicitly verified and enabled.
+ * - Verified DOGIS 2025 County Aerial raster basemap toggle:
+ *   Live-verified public ArcGIS tiled MapServer (`dcgis.org`, EPSG:3857 256x256 tiles,
+ *   dynamic CORS `Access-Control-Allow-Origin` + `Vary: Origin`, `must-revalidate,max-age=0,public`,
+ *   direct browser tile fetch with zero server proxying or prohibited caching).
  *
- * Pure TypeScript config (no maplibre-gl runtime dependency in Phase 1).
+ * Pure TypeScript config (no maplibre-gl runtime dependency).
  */
 
 export type BasemapProviderId = 'openfreemap' | 'protomaps' | 'custom';
@@ -28,12 +30,23 @@ export interface AerialOverlayConfig {
   enabled: boolean;
   permissionsVerified: boolean;
   tileUrlTemplate: string | null;
+  tileSize: number;
+  minZoom: number;
+  maxZoom: number;
   attributionPlainText: string;
+  sourceInfoUrl: string;
   unavailableReason: string;
 }
 
 export const OPENFREEMAP_DEFAULT_STYLE_URL =
   'https://tiles.openfreemap.org/styles/positron';
+
+/**
+ * Verified public Douglas County GIS (DOGIS) Spring 2025 1-inch GSD orthoimagery
+ * Web Mercator (EPSG:3857) tile endpoint. Note ArcGIS `/tile/{z}/{y}/{x}` order.
+ */
+export const DOGIS_2025_AERIAL_TILE_URL =
+  'https://dcgis.org/server/rest/services/2025_Douglas_County_NE_Imagery/MapServer/tile/{z}/{y}/{x}';
 
 export function resolveBasemapProviderConfig(
   env: Record<string, string | undefined> = process.env
@@ -83,24 +96,30 @@ export function resolveBasemapProviderConfig(
 }
 
 /**
- * Resolves the optional Douglas County GIS (DOGIS) aerial overlay configuration.
- * Defaults to disabled until tile access and usage permissions are verified.
+ * Resolves the verified Douglas County GIS (DOGIS) 2025 County Aerial overlay configuration.
+ * Enabled by default using direct browser tile access to the verified public `dcgis.org`
+ * MapServer endpoint (can be disabled explicitly via `NEXT_PUBLIC_ENABLE_DOGIS_AERIAL=false`).
  */
 export function resolveDogisAerialOverlayConfig(
   env: Record<string, string | undefined> = process.env
 ): AerialOverlayConfig {
-  const explicitEnable = env.NEXT_PUBLIC_ENABLE_DOGIS_AERIAL === 'true';
-  const tileUrl = env.NEXT_PUBLIC_DOGIS_AERIAL_TILE_URL?.trim() || null;
-  const enabled = explicitEnable && Boolean(tileUrl);
+  const explicitlyDisabled = env.NEXT_PUBLIC_ENABLE_DOGIS_AERIAL === 'false';
+  const tileUrl =
+    env.NEXT_PUBLIC_DOGIS_AERIAL_TILE_URL?.trim() || DOGIS_2025_AERIAL_TILE_URL;
+  const enabled = !explicitlyDisabled && Boolean(tileUrl);
 
   return {
     id: 'dogis-county-aerial',
-    label: 'County Aerial (DOGIS)',
+    label: 'County Aerial (DOGIS 2025)',
     enabled,
     permissionsVerified: enabled,
     tileUrlTemplate: enabled ? tileUrl : null,
-    attributionPlainText: 'Aerial Imagery © Douglas County GIS (DOGIS)',
+    tileSize: 256,
+    minZoom: 11,
+    maxZoom: 21,
+    attributionPlainText: 'Aerial Imagery © Douglas County GIS (DOGIS) · Spring 2025',
+    sourceInfoUrl: 'https://dcgis.org',
     unavailableReason:
-      'County aerial imagery toggle is disabled until DOGIS live tile endpoint access and usage permissions are verified.',
+      'County aerial imagery toggle is disabled by environment configuration.',
   };
 }

@@ -316,3 +316,161 @@ export interface MapPropertyPreviewDTO {
     publicDataOnly: true;
   };
 }
+
+// ============================================================================
+// Stage 20b.5 Phase 3 — Geographic Overlay Layer DTOs (Public Data Only)
+// ============================================================================
+
+export interface MapParcelPolygonFeatureProperties {
+  id: string;
+  parcelId: string;
+  address: string;
+  hasAuthoritativeAddress: boolean;
+  propertyType: string;
+  scoreState: MapScoreState;
+  opportunityScore: number | null;
+  totalAssessedValue: number | null;
+  coordinateKey: string | null;
+}
+
+export interface MapParcelPolygonFeature {
+  type: 'Feature';
+  id: string;
+  properties: MapParcelPolygonFeatureProperties;
+  geometry:
+    | { type: 'Polygon'; coordinates: number[][][] }
+    | { type: 'MultiPolygon'; coordinates: number[][][][] };
+}
+
+export interface MapParcelsResponseDTO {
+  zoomRequired: boolean;
+  minZoom: number;
+  zoom: number;
+  bbox: MapBoundingBox;
+  totalMatchingInViewport: number;
+  returnedCount: number;
+  truncated: boolean;
+  maxPolygons: number;
+  notice: string | null;
+  featureCollection: {
+    type: 'FeatureCollection';
+    features: MapParcelPolygonFeature[];
+  };
+  provenance: {
+    sourceName: string;
+    jurisdiction: 'INSIDE_OMAHA';
+    publicDataOnly: true;
+  };
+}
+
+export type CodeEnforcementLayerCategory = 'ACTIVE_FEED' | 'HISTORICAL_OR_CLOSED';
+
+export interface MapCodeEnforcementLayerFeatureDTO {
+  id: string;
+  propertyId: string;
+  parcelId: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+  coordinateKey: string;
+  caseNumber: string;
+  category: CodeEnforcementLayerCategory;
+  violationType: string;
+  caseType: string | null;
+  status: string;
+  enforcementStage: string | null;
+  activeFeedStatus: string;
+  isVacant: boolean;
+  hasDemoOrder: boolean;
+  openedDate: string | null;
+  lastUpdatedSource: string | null;
+  sourceName: string;
+}
+
+export interface MapCodeEnforcementLayerResponseDTO {
+  zoomRequired: boolean;
+  minZoom: number;
+  mode: 'all' | 'active' | 'historical';
+  bbox: MapBoundingBox;
+  totalCasesInViewport: number;
+  returnedCount: number;
+  activeCount: number;
+  historicalCount: number;
+  truncated: boolean;
+  maxFeatures: number;
+  features: MapCodeEnforcementLayerFeatureDTO[];
+  publisherContext: CodeEnforcementPublisherContext | null;
+  provenance: {
+    sourceName: string;
+    deduplicationBasis: string;
+    disclaimer: string;
+    publicDataOnly: true;
+  };
+}
+
+export interface MapUnverified311FeatureDTO {
+  id: string;
+  requestId: string | null;
+  propertyId: string | null;
+  parcelId: string | null;
+  address: string | null;
+  latitude: number;
+  longitude: number;
+  locationQuality: 'LINKED_PARCEL_CENTROID' | 'APPROXIMATE_GEOCODE';
+  reportCategory: string | null;
+  problemType: string | null;
+  status: string | null;
+  reportedAt: string | null;
+  isVerifiedViolation: false;
+  scorePoints: 0;
+  locationWarning: string;
+}
+
+export interface MapUnverified311LayerResponseDTO {
+  zoomRequired: boolean;
+  minZoom: number;
+  bbox: MapBoundingBox;
+  totalReportsInViewport: number;
+  returnedCount: number;
+  truncated: boolean;
+  maxFeatures: number;
+  features: MapUnverified311FeatureDTO[];
+  provenance: {
+    layerLabel: 'Unverified 311 Reports — 0 Score Points';
+    sourceName: string;
+    scoreContribution: 0;
+    disclaimer: string;
+    publicDataOnly: true;
+  };
+}
+
+export interface MapTaxSaleLayerFeatureDTO {
+  id: string;
+  propertyId: string;
+  parcelId: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+  coordinateKey: string;
+  taxYear: string;
+  amountCents: number;
+  amountFormatted: string;
+  sourceName: string;
+  observationStatus: string;
+  lastObservedAt: string | null;
+}
+
+export interface MapTaxSalesLayerResponseDTO {
+  bbox: MapBoundingBox;
+  totalRecordsInViewport: number;
+  returnedCount: number;
+  truncated: boolean;
+  maxFeatures: number;
+  availableYears: string[];
+  features: MapTaxSaleLayerFeatureDTO[];
+  provenance: {
+    sourceName: string;
+    historicalDisclaimer: string;
+    publicDataOnly: true;
+  };
+}

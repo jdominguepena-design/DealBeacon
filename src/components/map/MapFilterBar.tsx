@@ -21,16 +21,22 @@ import {
   countActiveMapFilters,
   type MapExplorerUrlState,
 } from '@/lib/map/url-state';
+import {
+  getOmahaNeighborhoodBySlug,
+  OMAHA_NEIGHBORHOOD_OPTIONS,
+} from '@/lib/map/neighborhoods';
 
 export interface MapFilterBarProps {
   state: MapExplorerUrlState;
   onUpdateFilters: (patch: Partial<MapExplorerUrlState>) => void;
+  onSelectNeighborhood?: (slug: string | undefined) => void;
   onResetFilters: () => void;
 }
 
 export function MapFilterBar({
   state,
   onUpdateFilters,
+  onSelectNeighborhood,
   onResetFilters,
 }: MapFilterBarProps) {
   const [searchText, setSearchText] = useState(state.query ?? '');
@@ -43,6 +49,7 @@ export function MapFilterBar({
 
   const activeFilterCount = countActiveMapFilters(state);
   const tableViewHref = buildTableUrlFromMapState(state);
+  const activeNeighborhood = getOmahaNeighborhoodBySlug(state.neighborhood);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -270,6 +277,38 @@ export function MapFilterBar({
                 </option>
               ))}
             </select>
+          </div>
+
+          {/* Verified City of Omaha Registered Neighborhood Association */}
+          <div className="space-y-1 sm:col-span-2">
+            <label className="block text-[11px] font-semibold text-slate-700">
+              Omaha Neighborhood Association ({OMAHA_NEIGHBORHOOD_OPTIONS.length} Official)
+            </label>
+            <select
+              aria-label="Filter by verified City of Omaha neighborhood association"
+              data-testid="neighborhood-filter-select"
+              value={state.neighborhood ?? ''}
+              onChange={(e) => {
+                const nextSlug = e.target.value || undefined;
+                if (onSelectNeighborhood) {
+                  onSelectNeighborhood(nextSlug);
+                } else {
+                  onUpdateFilters({ neighborhood: nextSlug, page: '1' });
+                }
+              }}
+              className="w-full px-2 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
+            >
+              <option value="">All Omaha Areas</option>
+              {OMAHA_NEIGHBORHOOD_OPTIONS.map((nb) => (
+                <option key={nb.slug} value={nb.slug}>
+                  {nb.name}
+                </option>
+              ))}
+            </select>
+            <p className="text-[10px] text-slate-500">
+              Exact polygon containment from City of Omaha Planning / DOGIS active neighborhood registry.
+              {activeNeighborhood ? ` Active: ${activeNeighborhood.properties.name}.` : ''}
+            </p>
           </div>
 
           {/* Official School District */}

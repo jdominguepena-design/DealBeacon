@@ -948,15 +948,20 @@ async function runTests() {
     assert.equal(proto.styleUrl, 'https://cdn.example.com/omaha-style.json');
 
     const aerialDefault = resolveDogisAerialOverlayConfig({});
-    assert.equal(aerialDefault.enabled, false);
-    assert.equal(aerialDefault.permissionsVerified, false);
+    assert.equal(aerialDefault.enabled, true);
+    assert.equal(aerialDefault.permissionsVerified, true);
 
-    const aerialEnabled = resolveDogisAerialOverlayConfig({
-      NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: 'true',
-      NEXT_PUBLIC_DOGIS_AERIAL_TILE_URL: 'https://tiles.example.org/dogis/{z}/{x}/{y}.png',
+    const aerialDisabled = resolveDogisAerialOverlayConfig({
+      NEXT_PUBLIC_ENABLE_DOGIS_AERIAL: 'false',
     });
-    assert.equal(aerialEnabled.enabled, true);
-    assert.equal(aerialEnabled.permissionsVerified, true);
+    assert.equal(aerialDisabled.enabled, false);
+    assert.equal(aerialDisabled.permissionsVerified, false);
+
+    const aerialCustom = resolveDogisAerialOverlayConfig({
+      NEXT_PUBLIC_DOGIS_AERIAL_TILE_URL: 'https://tiles.example.org/dogis/{z}/{y}/{x}.png',
+    });
+    assert.equal(aerialCustom.enabled, true);
+    assert.equal(aerialCustom.tileUrlTemplate, 'https://tiles.example.org/dogis/{z}/{y}/{x}.png');
   });
 
   console.log(`\nAll ${passed} Stage 20b.5 Phase 1 offline tests passed!`);

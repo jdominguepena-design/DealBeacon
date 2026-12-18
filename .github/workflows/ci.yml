@@ -46,7 +46,7 @@ jobs:
       - name: TypeScript Type Check
         run: npx tsc --noEmit
 
-      - name: Run 24 Offline Regression Suites
+      - name: Run 25 Offline Regression Suites
         env:
           # Intentionally keep DATABASE_URL and DIRECT_URL unset so offline tests cannot attempt live DB access.
           # Legacy live-DB tests (property-repository.test.ts, hotline-review-workspace.test.ts) and
@@ -75,6 +75,7 @@ jobs:
             "src/lib/ingestion/douglas-tax-lien/__tests__/douglas-tax-lien.test.ts"
             "src/lib/ingestion/nebraskamap-parcels/__tests__/nebraskamap-enrichment.test.ts"
             "src/lib/map/__tests__/stage20b5-map-backend.test.ts"
+            "src/lib/map/__tests__/stage20b5-map-layers.test.ts"
             "src/lib/map/__tests__/stage20b5-map-ui.test.ts"
             "src/lib/matching/__tests__/hotline-matcher.test.ts"
             "src/lib/properties/__tests__/stage20a-discovery.test.ts"

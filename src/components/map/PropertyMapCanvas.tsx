@@ -10,12 +10,19 @@ import {
   Loader2,
   RefreshCw,
 } from 'lucide-react';
-import type { BasemapProviderConfig } from '@/lib/map/basemap-config';
+import type {
+  AerialOverlayConfig,
+  BasemapProviderConfig,
+} from '@/lib/map/basemap-config';
 import type {
   MapBoundingBox,
   MapClusterDTO,
+  MapCodeEnforcementLayerResponseDTO,
   MapCoordinateStackDTO,
+  MapParcelsResponseDTO,
   MapPropertyPointDTO,
+  MapTaxSalesLayerResponseDTO,
+  MapUnverified311LayerResponseDTO,
 } from '@/lib/map/types';
 import {
   OMAHA_DEFAULT_BBOX,
@@ -29,10 +36,16 @@ import {
   SCORE_MARKER_SPECS,
   type ScoreMarkerStyleSpec,
 } from '@/lib/map/marker-styles';
+import { getOmahaNeighborhoodsFeatureCollection } from '@/lib/map/neighborhoods';
 import { MapLegend } from './MapLegend';
+import {
+  MapLayerControl,
+  type ActiveMapLayersState,
+} from './MapLayerControl';
 
 export interface PropertyMapCanvasProps {
   basemapConfig: BasemapProviderConfig;
+  aerialConfig: AerialOverlayConfig;
   initialBbox: MapBoundingBox | null;
   initialZoom: number;
   mode: 'clusters' | 'points';
@@ -48,22 +61,49 @@ export interface PropertyMapCanvasProps {
   selectedCoordinateKey: string | null;
   hoveredPropertyId: string | null;
   hoveredCoordinateKey: string | null;
+  selectedNeighborhoodSlug: string | null;
   flyToTarget: { lat: number; lon: number; zoom?: number; seq: number } | null;
+  fitBoundsTarget: { bbox: MapBoundingBox; seq: number } | null;
+  layers: ActiveMapLayersState;
+  onChangeLayers: (patch: Partial<ActiveMapLayersState>) => void;
+  parcelsData: MapParcelsResponseDTO | null;
+  parcelsLoading: boolean;
+  codeData: MapCodeEnforcementLayerResponseDTO | null;
+  codeLoading: boolean;
+  hotline311Data: MapUnverified311LayerResponseDTO | null;
+  hotline311Loading: boolean;
+  taxSalesData: MapTaxSalesLayerResponseDTO | null;
+  taxSalesLoading: boolean;
   onViewportChange: (viewport: { bbox: MapBoundingBox; zoom: number }) => void;
   onToggleSearchInBounds: (next: boolean) => void;
   onManualSearchThisArea: (viewport: { bbox: MapBoundingBox; zoom: number }) => void;
   onSelectProperty: (propertyId: string, coordinateKey: string | null) => void;
   onSelectStack: (representativeId: string, coordinateKey: string) => void;
+  onSelectNeighborhood: (slug: string | undefined) => void;
 }
 
+const SOURCE_AERIAL = 'db-dogis-aerial';
+const LAYER_AERIAL = 'db-dogis-aerial-layer';
+const SOURCE_NEIGHBORHOODS = 'db-neighborhoods';
+const SOURCE_PARCELS = 'db-parcels';
 const SOURCE_CLUSTERS = 'db-clusters';
 const SOURCE_POINTS = 'db-points';
 const SOURCE_STACKS = 'db-stacks';
+const SOURCE_CODE = 'db-layer-code';
+const SOURCE_311 = 'db-layer-311';
+const SOURCE_TAX_SALES = 'db-layer-tax-sales';
 
-/**
- * Generates crisp Retina (2x) geometric marker icons on an offscreen HTML5 Canvas
- * so every Opportunity Scoring Engine v2 state renders with BOTH color AND shape.
- */
+const EMPTY_FC = { type: 'FeatureCollection' as const, features: [] };
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function createShapeMarkerImageData(
   spec: ScoreMarkerStyleSpec
 ): { width: number; height: number; data: Uint8Array } | null {
@@ -80,13 +120,10 @@ function createShapeMarkerImageData(
 
   ctx.clearRect(0, 0, size, size);
   ctx.lineJoin = 'round';
-
-  // Subtle drop shadow for map legibility
   ctx.save();
   ctx.shadowColor = 'rgba(15, 23, 42, 0.28)';
   ctx.shadowBlur = 5;
   ctx.shadowOffsetY = 2;
-
   ctx.fillStyle = spec.fillColor;
   ctx.strokeStyle = spec.strokeColor;
 
@@ -146,7 +183,6 @@ function createShapeMarkerImageData(
     ctx.fill();
     ctx.stroke();
   } else {
-    // circle-dashed (Score Unavailable)
     ctx.lineWidth = 4;
     ctx.setLineDash([7, 5]);
     ctx.beginPath();
@@ -157,11 +193,7 @@ function createShapeMarkerImageData(
   ctx.restore();
 
   const imgData = ctx.getImageData(0, 0, size, size);
-  return {
-    width: size,
-    height: size,
-    data: new Uint8Array(imgData.data.buffer),
-  };
+  return { width: size, height: size, data: new Uint8Array(imgData.data.buffer) };
 }
 
 function createStackPillImageData(): {
@@ -205,15 +237,60 @@ function createStackPillImageData(): {
   ctx.restore();
 
   const imgData = ctx.getImageData(0, 0, width, height);
-  return {
-    width,
-    height,
-    data: new Uint8Array(imgData.data.buffer),
-  };
+  return { width, height, data: new Uint8Array(imgData.data.buffer) };
+}
+
+function createOverlayIconImageData(
+  kind: 'tax-diamond' | '311-dashed'
+): { width: number; height: number; data: Uint8Array } | null {
+  if (typeof document === 'undefined') return null;
+  const size = 48;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const cx = size / 2;
+  const cy = size / 2;
+
+  ctx.clearRect(0, 0, size, size);
+  ctx.save();
+  ctx.shadowColor = 'rgba(15, 23, 42, 0.25)';
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetY = 1.5;
+
+  if (kind === 'tax-diamond') {
+    ctx.fillStyle = '#D97706';
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(cx, 5);
+    ctx.lineTo(size - 5, cy);
+    ctx.lineTo(cx, size - 5);
+    ctx.lineTo(5, cy);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    // Distinct hollow dashed warning circle for Unverified 311 Reports (0 pts)
+    ctx.fillStyle = 'rgba(255, 251, 235, 0.92)';
+    ctx.strokeStyle = '#D97706';
+    ctx.lineWidth = 3.5;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  const imgData = ctx.getImageData(0, 0, size, size);
+  return { width: size, height: size, data: new Uint8Array(imgData.data.buffer) };
 }
 
 export function PropertyMapCanvas({
   basemapConfig,
+  aerialConfig,
   initialBbox,
   initialZoom,
   mode,
@@ -229,35 +306,52 @@ export function PropertyMapCanvas({
   selectedCoordinateKey,
   hoveredPropertyId,
   hoveredCoordinateKey,
+  selectedNeighborhoodSlug,
   flyToTarget,
+  fitBoundsTarget,
+  layers,
+  onChangeLayers,
+  parcelsData,
+  parcelsLoading,
+  codeData,
+  codeLoading,
+  hotline311Data,
+  hotline311Loading,
+  taxSalesData,
+  taxSalesLoading,
   onViewportChange,
   onToggleSearchInBounds,
   onManualSearchThisArea,
   onSelectProperty,
   onSelectStack,
+  onSelectNeighborhood,
 }: PropertyMapCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
+  const popupRef = useRef<maplibregl.Popup | null>(null);
   const mapLoadedRef = useRef(false);
+  const hoveredParcelIdRef = useRef<string | null>(null);
+
   const [legendOpen, setLegendOpen] = useState(false);
+  const [layersOpen, setLayersOpen] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
   const [needsManualSearch, setNeedsManualSearch] = useState(false);
 
-  // Keep latest callbacks in refs so MapLibre event listeners never go stale
   const callbacksRef = useRef({
     onViewportChange,
     onSelectProperty,
     onSelectStack,
+    onSelectNeighborhood,
     searchInBounds,
   });
   callbacksRef.current = {
     onViewportChange,
     onSelectProperty,
     onSelectStack,
+    onSelectNeighborhood,
     searchInBounds,
   };
 
-  // Keep latest data in refs so `load` handler can populate immediately on style ready
   const dataRef = useRef({
     mode,
     clusters,
@@ -267,6 +361,12 @@ export function PropertyMapCanvas({
     selectedCoordinateKey,
     hoveredPropertyId,
     hoveredCoordinateKey,
+    selectedNeighborhoodSlug,
+    layers,
+    parcelsData,
+    codeData,
+    hotline311Data,
+    taxSalesData,
   });
   dataRef.current = {
     mode,
@@ -277,6 +377,12 @@ export function PropertyMapCanvas({
     selectedCoordinateKey,
     hoveredPropertyId,
     hoveredCoordinateKey,
+    selectedNeighborhoodSlug,
+    layers,
+    parcelsData,
+    codeData,
+    hotline311Data,
+    taxSalesData,
   };
 
   const readCurrentViewport = (map: MapLibreMap) => {
@@ -292,20 +398,82 @@ export function PropertyMapCanvas({
     };
   };
 
-  const syncMapSources = (map: MapLibreMap) => {
+  const syncAllSourcesAndVisibility = (map: MapLibreMap) => {
     if (!mapLoadedRef.current) return;
     const cur = dataRef.current;
 
+    // 1. Aerial basemap visibility
+    if (map.getLayer(LAYER_AERIAL)) {
+      map.setLayoutProperty(
+        LAYER_AERIAL,
+        'visibility',
+        cur.layers.basemap === 'aerial' ? 'visible' : 'none'
+      );
+    }
+
+    // 2. Omaha Neighborhood Boundaries
+    const nbVisible = cur.layers.neighborhoods || Boolean(cur.selectedNeighborhoodSlug);
+    for (const lid of ['db-nb-fill', 'db-nb-line', 'db-nb-selected-line', 'db-nb-labels']) {
+      if (map.getLayer(lid)) {
+        map.setLayoutProperty(lid, 'visibility', nbVisible ? 'visible' : 'none');
+      }
+    }
+    if (map.getLayer('db-nb-selected-line')) {
+      map.setFilter('db-nb-selected-line', [
+        '==',
+        ['get', 'slug'],
+        cur.selectedNeighborhoodSlug ?? '__none__',
+      ]);
+    }
+    if (map.getLayer('db-nb-fill')) {
+      map.setPaintProperty('db-nb-fill', 'fill-opacity', [
+        'case',
+        ['==', ['get', 'slug'], cur.selectedNeighborhoodSlug ?? '__none__'],
+        0.16,
+        cur.layers.neighborhoods ? 0.04 : 0,
+      ]);
+    }
+    if (map.getLayer('db-nb-line')) {
+      map.setPaintProperty(
+        'db-nb-line',
+        'line-opacity',
+        cur.layers.neighborhoods ? 0.7 : 0
+      );
+    }
+
+    // 3. Authoritative Parcel Polygons
+    const parcelSrc = map.getSource(SOURCE_PARCELS) as GeoJSONSource | undefined;
+    if (cur.layers.parcels && cur.parcelsData && !cur.parcelsData.zoomRequired) {
+      parcelSrc?.setData(cur.parcelsData.featureCollection as any);
+    } else {
+      parcelSrc?.setData(EMPTY_FC as any);
+    }
+    if (map.getLayer('db-parcel-line')) {
+      map.setPaintProperty(
+        'db-parcel-line',
+        'line-color',
+        cur.layers.basemap === 'aerial' ? '#FACC15' : '#1D4ED8'
+      );
+    }
+    if (map.getLayer('db-parcel-selected')) {
+      map.setFilter('db-parcel-selected', [
+        '==',
+        ['get', 'id'],
+        cur.selectedPropertyId ?? '__none__',
+      ]);
+    }
+
+    // 4. Primary Property Clusters / Points / Stacks
     const clusterSrc = map.getSource(SOURCE_CLUSTERS) as GeoJSONSource | undefined;
     const pointSrc = map.getSource(SOURCE_POINTS) as GeoJSONSource | undefined;
     const stackSrc = map.getSource(SOURCE_STACKS) as GeoJSONSource | undefined;
 
     if (cur.mode === 'clusters') {
       clusterSrc?.setData(buildClustersGeoJson(cur.clusters) as any);
-      pointSrc?.setData({ type: 'FeatureCollection', features: [] });
-      stackSrc?.setData({ type: 'FeatureCollection', features: [] });
+      pointSrc?.setData(EMPTY_FC as any);
+      stackSrc?.setData(EMPTY_FC as any);
     } else {
-      clusterSrc?.setData({ type: 'FeatureCollection', features: [] });
+      clusterSrc?.setData(EMPTY_FC as any);
       const { singlePoints, stackMarkers } = buildPointsAndStacksGeoJson(
         cur.points,
         cur.stacks,
@@ -319,17 +487,63 @@ export function PropertyMapCanvas({
       pointSrc?.setData(singlePoints as any);
       stackSrc?.setData(stackMarkers as any);
     }
+
+    // 5. Official Code Enforcement Overlay
+    const codeSrc = map.getSource(SOURCE_CODE) as GeoJSONSource | undefined;
+    if (cur.layers.codeEnforcement && cur.codeData && !cur.codeData.zoomRequired) {
+      codeSrc?.setData({
+        type: 'FeatureCollection',
+        features: cur.codeData.features.map((f) => ({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [f.longitude, f.latitude] },
+          properties: { ...f },
+        })),
+      } as any);
+    } else {
+      codeSrc?.setData(EMPTY_FC as any);
+    }
+
+    // 6. Unverified 311 Reports Overlay (Strictly Separate, 0 Score Points)
+    const hotlineSrc = map.getSource(SOURCE_311) as GeoJSONSource | undefined;
+    if (
+      cur.layers.unverified311 &&
+      cur.hotline311Data &&
+      !cur.hotline311Data.zoomRequired
+    ) {
+      hotlineSrc?.setData({
+        type: 'FeatureCollection',
+        features: cur.hotline311Data.features.map((f) => ({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [f.longitude, f.latitude] },
+          properties: { ...f },
+        })),
+      } as any);
+    } else {
+      hotlineSrc?.setData(EMPTY_FC as any);
+    }
+
+    // 7. Historical Tax Sales Overlay
+    const taxSrc = map.getSource(SOURCE_TAX_SALES) as GeoJSONSource | undefined;
+    if (cur.layers.taxSales && cur.taxSalesData) {
+      taxSrc?.setData({
+        type: 'FeatureCollection',
+        features: cur.taxSalesData.features.map((f) => ({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [f.longitude, f.latitude] },
+          properties: { ...f },
+        })),
+      } as any);
+    } else {
+      taxSrc?.setData(EMPTY_FC as any);
+    }
   };
 
-  // Initialize MapLibre instance once
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
     let map: MapLibreMap;
     try {
-      // Point MapLibre GL JS v6 worker explicitly at our static public ESM worker
-      // so Next.js 16 Turbopack chunk URLs never 404 on relative worker resolution.
       maplibregl.setWorkerUrl('/maplibre-gl-worker.mjs');
       map = new maplibregl.Map({
         container,
@@ -337,7 +551,7 @@ export function PropertyMapCanvas({
         center: [OMAHA_DEFAULT_CENTER.lon, OMAHA_DEFAULT_CENTER.lat],
         zoom: initialZoom || OMAHA_DEFAULT_ZOOM,
         minZoom: 9.5,
-        maxZoom: 19,
+        maxZoom: 20,
         maxBounds: [
           [OMAHA_VIEWPORT_MAX_BOUNDS.west, OMAHA_VIEWPORT_MAX_BOUNDS.south],
           [OMAHA_VIEWPORT_MAX_BOUNDS.east, OMAHA_VIEWPORT_MAX_BOUNDS.north],
@@ -367,7 +581,6 @@ export function PropertyMapCanvas({
       'bottom-right'
     );
 
-    // Apply initial URL bbox if supplied
     if (initialBbox) {
       map.fitBounds(
         [
@@ -379,7 +592,6 @@ export function PropertyMapCanvas({
     }
 
     map.on('error', (e) => {
-      // Only surface fatal initialization errors, ignore transient tile abort warnings
       if (!mapLoadedRef.current && e?.error) {
         console.warn('[DealBeacon Map] style/tile warning:', e.error);
       }
@@ -388,7 +600,7 @@ export function PropertyMapCanvas({
     map.on('load', () => {
       mapLoadedRef.current = true;
 
-      // Register crisp geometric marker icons for all 6 score states + stack pill
+      // Register crisp geometric icons
       for (const spec of Object.values(SCORE_MARKER_SPECS)) {
         const img = createShapeMarkerImageData(spec);
         if (img && !map.hasImage(spec.iconId)) {
@@ -399,21 +611,146 @@ export function PropertyMapCanvas({
       if (stackImg && !map.hasImage('db-stack-pill')) {
         map.addImage('db-stack-pill', stackImg, { pixelRatio: 2 });
       }
+      const taxImg = createOverlayIconImageData('tax-diamond');
+      if (taxImg && !map.hasImage('db-tax-diamond')) {
+        map.addImage('db-tax-diamond', taxImg, { pixelRatio: 2 });
+      }
+      const hotlineImg = createOverlayIconImageData('311-dashed');
+      if (hotlineImg && !map.hasImage('db-311-dashed')) {
+        map.addImage('db-311-dashed', hotlineImg, { pixelRatio: 2 });
+      }
 
-      map.addSource(SOURCE_CLUSTERS, {
+      // 1. Verified DOGIS 2025 County Aerial Raster Layer (placed below vector overlays)
+      if (aerialConfig.enabled && aerialConfig.tileUrlTemplate) {
+        map.addSource(SOURCE_AERIAL, {
+          type: 'raster',
+          tiles: [aerialConfig.tileUrlTemplate],
+          tileSize: aerialConfig.tileSize,
+          minzoom: aerialConfig.minZoom,
+          maxzoom: aerialConfig.maxZoom,
+          attribution: aerialConfig.attributionPlainText,
+        });
+        map.addLayer({
+          id: LAYER_AERIAL,
+          type: 'raster',
+          source: SOURCE_AERIAL,
+          layout: {
+            visibility:
+              dataRef.current.layers.basemap === 'aerial' ? 'visible' : 'none',
+          },
+          paint: { 'raster-opacity': 1 },
+        });
+      }
+
+      // 2. Verified City of Omaha Registered Neighborhood Associations
+      map.addSource(SOURCE_NEIGHBORHOODS, {
         type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-      });
-      map.addSource(SOURCE_POINTS, {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-      });
-      map.addSource(SOURCE_STACKS, {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
+        data: getOmahaNeighborhoodsFeatureCollection() as any,
       });
 
-      // 1. Cluster Bubbles (color highlights highest signal tier present inside the cluster)
+      map.addLayer({
+        id: 'db-nb-fill',
+        type: 'fill',
+        source: SOURCE_NEIGHBORHOODS,
+        layout: { visibility: 'none' },
+        paint: {
+          'fill-color': '#4338CA',
+          'fill-opacity': 0.05,
+        },
+      });
+      map.addLayer({
+        id: 'db-nb-line',
+        type: 'line',
+        source: SOURCE_NEIGHBORHOODS,
+        layout: { visibility: 'none' },
+        paint: {
+          'line-color': '#4338CA',
+          'line-width': 1.5,
+          'line-dasharray': [3, 2],
+          'line-opacity': 0.7,
+        },
+      });
+      map.addLayer({
+        id: 'db-nb-selected-line',
+        type: 'line',
+        source: SOURCE_NEIGHBORHOODS,
+        filter: ['==', ['get', 'slug'], '__none__'],
+        layout: { visibility: 'none' },
+        paint: {
+          'line-color': '#1D4ED8',
+          'line-width': 3,
+        },
+      });
+      map.addLayer({
+        id: 'db-nb-labels',
+        type: 'symbol',
+        source: SOURCE_NEIGHBORHOODS,
+        minzoom: 12,
+        layout: {
+          visibility: 'none',
+          'text-field': ['get', 'name'],
+          'text-size': 10,
+          'text-font': ['Noto Sans Bold'],
+          'text-max-width': 12,
+        },
+        paint: {
+          'text-color': '#312E81',
+          'text-halo-color': '#FFFFFF',
+          'text-halo-width': 1.5,
+        },
+      });
+
+      // 3. Authoritative Douglas County Parcel Polygons
+      map.addSource(SOURCE_PARCELS, {
+        type: 'geojson',
+        data: EMPTY_FC as any,
+      });
+
+      map.addLayer({
+        id: 'db-parcel-fill',
+        type: 'fill',
+        source: SOURCE_PARCELS,
+        paint: {
+          'fill-color': '#2563EB',
+          'fill-opacity': 0.07,
+        },
+      });
+      map.addLayer({
+        id: 'db-parcel-hover',
+        type: 'fill',
+        source: SOURCE_PARCELS,
+        filter: ['==', ['get', 'id'], '__none__'],
+        paint: {
+          'fill-color': '#2563EB',
+          'fill-opacity': 0.24,
+        },
+      });
+      map.addLayer({
+        id: 'db-parcel-line',
+        type: 'line',
+        source: SOURCE_PARCELS,
+        paint: {
+          'line-color': '#1D4ED8',
+          'line-width': 1.25,
+          'line-opacity': 0.85,
+        },
+      });
+      map.addLayer({
+        id: 'db-parcel-selected',
+        type: 'line',
+        source: SOURCE_PARCELS,
+        filter: ['==', ['get', 'id'], '__none__'],
+        paint: {
+          'line-color': '#DC2626',
+          'line-width': 3,
+        },
+      });
+
+      // 4. Primary Property Clusters, Single Points & Multi-Unit Stacks
+      map.addSource(SOURCE_CLUSTERS, { type: 'geojson', data: EMPTY_FC as any });
+      map.addSource(SOURCE_POINTS, { type: 'geojson', data: EMPTY_FC as any });
+      map.addSource(SOURCE_STACKS, { type: 'geojson', data: EMPTY_FC as any });
+
       map.addLayer({
         id: 'db-cluster-circles',
         type: 'circle',
@@ -456,17 +793,18 @@ export function PropertyMapCanvas({
           'text-font': ['Noto Sans Bold'],
           'text-allow-overlap': true,
         },
-        paint: {
-          'text-color': '#FFFFFF',
-        },
+        paint: { 'text-color': '#FFFFFF' },
       });
 
-      // 2. Selection / Hover Highlight Halo behind single points & stacks
       map.addLayer({
         id: 'db-point-highlight',
         type: 'circle',
         source: SOURCE_POINTS,
-        filter: ['any', ['==', ['get', 'isSelected'], true], ['==', ['get', 'isHovered'], true]],
+        filter: [
+          'any',
+          ['==', ['get', 'isSelected'], true],
+          ['==', ['get', 'isHovered'], true],
+        ],
         paint: {
           'circle-radius': 20,
           'circle-color': '#2563EB',
@@ -480,7 +818,11 @@ export function PropertyMapCanvas({
         id: 'db-stack-highlight',
         type: 'circle',
         source: SOURCE_STACKS,
-        filter: ['any', ['==', ['get', 'isSelected'], true], ['==', ['get', 'isHovered'], true]],
+        filter: [
+          'any',
+          ['==', ['get', 'isSelected'], true],
+          ['==', ['get', 'isHovered'], true],
+        ],
         paint: {
           'circle-radius': 24,
           'circle-color': '#2563EB',
@@ -490,7 +832,6 @@ export function PropertyMapCanvas({
         },
       });
 
-      // 3. Individual 6-State Property Markers (distinct shape icon + score/NR/— text)
       map.addLayer({
         id: 'db-point-symbols',
         type: 'symbol',
@@ -511,12 +852,9 @@ export function PropertyMapCanvas({
           'text-font': ['Noto Sans Bold'],
           'text-allow-overlap': true,
         },
-        paint: {
-          'text-color': ['get', 'textColor'],
-        },
+        paint: { 'text-color': ['get', 'textColor'] },
       });
 
-      // 4. Stacked Multi-Unit Coordinate Badges (navy pill showing exact ×count)
       map.addLayer({
         id: 'db-stack-symbols',
         type: 'symbol',
@@ -537,92 +875,266 @@ export function PropertyMapCanvas({
           'text-font': ['Noto Sans Bold'],
           'text-allow-overlap': true,
         },
+        paint: { 'text-color': '#FFFFFF' },
+      });
+
+      // 5. Overlay Sources & Layers (placed crisply on top for click accessibility)
+      map.addSource(SOURCE_CODE, { type: 'geojson', data: EMPTY_FC as any });
+      map.addSource(SOURCE_311, { type: 'geojson', data: EMPTY_FC as any });
+      map.addSource(SOURCE_TAX_SALES, { type: 'geojson', data: EMPTY_FC as any });
+
+      map.addLayer({
+        id: 'db-code-circles',
+        type: 'circle',
+        source: SOURCE_CODE,
         paint: {
-          'text-color': '#FFFFFF',
+          'circle-color': [
+            'case',
+            ['==', ['get', 'category'], 'ACTIVE_FEED'],
+            '#DC2626',
+            '#6D28D9',
+          ],
+          'circle-radius': 6.5,
+          'circle-stroke-width': 2,
+          'circle-stroke-color': '#FFFFFF',
+          'circle-opacity': 0.94,
         },
       });
 
-      // Interactive pointer cursor
-      for (const layerId of [
+      map.addLayer({
+        id: 'db-311-symbols',
+        type: 'symbol',
+        source: SOURCE_311,
+        layout: {
+          'icon-image': 'db-311-dashed',
+          'icon-size': 0.78,
+          'icon-allow-overlap': true,
+          'text-field': '311',
+          'text-size': 8,
+          'text-font': ['Noto Sans Bold'],
+          'text-allow-overlap': true,
+        },
+        paint: { 'text-color': '#92400E' },
+      });
+
+      map.addLayer({
+        id: 'db-tax-sale-symbols',
+        type: 'symbol',
+        source: SOURCE_TAX_SALES,
+        layout: {
+          'icon-image': 'db-tax-diamond',
+          'icon-size': 0.86,
+          'icon-allow-overlap': true,
+          'text-field': '$',
+          'text-size': 10,
+          'text-font': ['Noto Sans Bold'],
+          'text-allow-overlap': true,
+        },
+        paint: { 'text-color': '#FFFFFF' },
+      });
+
+      // Interactive pointer feedback
+      const clickableLayers = [
         'db-cluster-circles',
         'db-point-symbols',
         'db-stack-symbols',
-      ]) {
-        map.on('mouseenter', layerId, () => {
+        'db-code-circles',
+        'db-311-symbols',
+        'db-tax-sale-symbols',
+        'db-parcel-fill',
+      ];
+      for (const lid of clickableLayers) {
+        map.on('mouseenter', lid, () => {
           map.getCanvas().style.cursor = 'pointer';
         });
-        map.on('mouseleave', layerId, () => {
+        map.on('mouseleave', lid, () => {
           map.getCanvas().style.cursor = '';
         });
       }
 
-      // Click Cluster -> Zoom cleanly into its geographic bounds
-      map.on('click', 'db-cluster-circles', (e) => {
+      // Parcel hover highlight
+      map.on('mousemove', 'db-parcel-fill', (e) => {
         const feat = e.features?.[0];
-        if (!feat || feat.geometry.type !== 'Point') return;
-        const props = feat.properties as Record<string, any>;
-        const west = Number(props.west);
-        const south = Number(props.south);
-        const east = Number(props.east);
-        const north = Number(props.north);
-        const currentZoom = map.getZoom();
-
-        if (
-          Number.isFinite(west) &&
-          Number.isFinite(south) &&
-          Number.isFinite(east) &&
-          Number.isFinite(north) &&
-          (east - west > 0.0005 || north - south > 0.0005)
-        ) {
-          map.fitBounds(
-            [
-              [west, south],
-              [east, north],
-            ],
-            {
-              padding: 56,
-              maxZoom: Math.min(17.5, Math.max(currentZoom + 2, 15.2)),
-              duration: 500,
-            }
-          );
-        } else {
-          const coords = feat.geometry.coordinates as [number, number];
-          map.easeTo({
-            center: coords,
-            zoom: Math.min(17.5, currentZoom + 2.2),
-            duration: 500,
-          });
+        const nextId = feat?.properties?.id ? String(feat.properties.id) : null;
+        if (nextId !== hoveredParcelIdRef.current) {
+          hoveredParcelIdRef.current = nextId;
+          map.setFilter('db-parcel-hover', ['==', ['get', 'id'], nextId ?? '__none__']);
         }
       });
-
-      // Click Individual Property Marker
-      map.on('click', 'db-point-symbols', (e) => {
-        const feat = e.features?.[0];
-        if (!feat) return;
-        const props = feat.properties as Record<string, any>;
-        if (props.id) {
-          callbacksRef.current.onSelectProperty(
-            String(props.id),
-            props.coordinateKey ? String(props.coordinateKey) : null
-          );
-        }
+      map.on('mouseleave', 'db-parcel-fill', () => {
+        hoveredParcelIdRef.current = null;
+        map.setFilter('db-parcel-hover', ['==', ['get', 'id'], '__none__']);
       });
 
-      // Click Stacked Multi-Unit Coordinate Marker -> Open Paginated Parcel Selector
-      map.on('click', 'db-stack-symbols', (e) => {
-        const feat = e.features?.[0];
-        if (!feat) return;
-        const props = feat.properties as Record<string, any>;
-        if (props.representativeId && props.coordinateKey) {
+      // Unified prioritized click handler so overlapping markers, overlays & polygons remain accessible
+      map.on('click', (e) => {
+        const presentLayers = [
+          'db-code-circles',
+          'db-311-symbols',
+          'db-tax-sale-symbols',
+          'db-stack-symbols',
+          'db-point-symbols',
+          'db-cluster-circles',
+          'db-parcel-fill',
+          'db-nb-fill',
+        ].filter((lid) => Boolean(map.getLayer(lid)));
+
+        const hits = map.queryRenderedFeatures(e.point, { layers: presentLayers });
+        if (!hits.length) return;
+
+        const top = hits[0];
+        const props = (top.properties ?? {}) as Record<string, any>;
+
+        // A. Official Code Enforcement Popup
+        if (top.layer.id === 'db-code-circles' && top.geometry.type === 'Point') {
+          popupRef.current?.remove();
+          const coords = top.geometry.coordinates as [number, number];
+          const isActive = props.category === 'ACTIVE_FEED';
+          const html = `
+            <div style="font-family:system-ui,sans-serif;font-size:12px;max-width:250px;line-height:1.35">
+              <div style="font-weight:700;color:${isActive ? '#B91C1C' : '#5B21B6'};margin-bottom:2px">
+                ${isActive ? 'Official Code Case (Active Feed)' : 'Official Code Case (Historical/Closed)'}
+              </div>
+              <div style="font-weight:600;color:#0F172A">${escapeHtml(String(props.address ?? ''))}</div>
+              <div style="font-family:monospace;font-size:11px;color:#475569">Case ${escapeHtml(String(props.caseNumber ?? ''))} · PIN ${escapeHtml(String(props.parcelId ?? ''))}</div>
+              <div style="margin-top:4px;color:#334155">${escapeHtml(String(props.violationType ?? ''))} — ${escapeHtml(String(props.status ?? ''))}</div>
+              ${props.openedDate ? `<div style="font-size:11px;color:#64748B;margin-top:2px">Opened: ${escapeHtml(String(props.openedDate))}</div>` : ''}
+              <div style="font-size:10px;color:#64748B;margin-top:4px">Source: City of Omaha Accela</div>
+            </div>`;
+          popupRef.current = new maplibregl.Popup({ closeButton: true, maxWidth: '280px' })
+            .setLngLat(coords)
+            .setHTML(html)
+            .addTo(map);
+          if (props.propertyId) {
+            callbacksRef.current.onSelectProperty(
+              String(props.propertyId),
+              props.coordinateKey ? String(props.coordinateKey) : null
+            );
+          }
+          return;
+        }
+
+        // B. Unverified 311 Report Popup (Strictly 0 Score Points)
+        if (top.layer.id === 'db-311-symbols' && top.geometry.type === 'Point') {
+          popupRef.current?.remove();
+          const coords = top.geometry.coordinates as [number, number];
+          const html = `
+            <div style="font-family:system-ui,sans-serif;font-size:12px;max-width:260px;line-height:1.35">
+              <div style="font-weight:700;color:#92400E;margin-bottom:2px">Unverified 311 Report — 0 Score Points</div>
+              <div style="font-weight:600;color:#0F172A">${escapeHtml(String(props.problemType || props.reportCategory || 'Resident Service Request'))}</div>
+              ${props.address ? `<div style="font-size:11px;color:#475569">${escapeHtml(String(props.address))}</div>` : ''}
+              ${props.reportedAt ? `<div style="font-size:11px;color:#64748B;margin-top:2px">Reported: ${escapeHtml(String(props.reportedAt))}</div>` : ''}
+              <div style="font-size:10px;color:#92400E;background:#FFFBEB;border:1px solid #FDE68A;border-radius:6px;padding:4px 6px;margin-top:6px">
+                ${escapeHtml(String(props.locationWarning || 'Unverified resident report — not an official municipal violation; contributes 0 points to Opportunity Score.'))}
+              </div>
+            </div>`;
+          popupRef.current = new maplibregl.Popup({ closeButton: true, maxWidth: '290px' })
+            .setLngLat(coords)
+            .setHTML(html)
+            .addTo(map);
+          return;
+        }
+
+        // C. Historical Tax Sale Popup
+        if (top.layer.id === 'db-tax-sale-symbols' && top.geometry.type === 'Point') {
+          popupRef.current?.remove();
+          const coords = top.geometry.coordinates as [number, number];
+          const html = `
+            <div style="font-family:system-ui,sans-serif;font-size:12px;max-width:260px;line-height:1.35">
+              <div style="font-weight:700;color:#B45309;margin-bottom:2px">Historical Tax-Sale Record (${escapeHtml(String(props.taxYear ?? ''))})</div>
+              <div style="font-weight:600;color:#0F172A">${escapeHtml(String(props.address ?? ''))}</div>
+              <div style="font-family:monospace;font-size:11px;color:#475569">PIN ${escapeHtml(String(props.parcelId ?? ''))} · ${escapeHtml(String(props.amountFormatted ?? ''))}</div>
+              <div style="font-size:10px;color:#92400E;background:#FFFBEB;border:1px solid #FDE68A;border-radius:6px;padding:4px 6px;margin-top:6px">
+                Historical Douglas County snapshot only — does not establish current delinquency, redemption, or foreclosure.
+              </div>
+            </div>`;
+          popupRef.current = new maplibregl.Popup({ closeButton: true, maxWidth: '290px' })
+            .setLngLat(coords)
+            .setHTML(html)
+            .addTo(map);
+          if (props.propertyId) {
+            callbacksRef.current.onSelectProperty(
+              String(props.propertyId),
+              props.coordinateKey ? String(props.coordinateKey) : null
+            );
+          }
+          return;
+        }
+
+        // D. Stacked Multi-Unit Coordinate Marker
+        if (top.layer.id === 'db-stack-symbols' && props.representativeId && props.coordinateKey) {
           callbacksRef.current.onSelectStack(
             String(props.representativeId),
             String(props.coordinateKey)
           );
+          return;
+        }
+
+        // E. Individual Property Marker
+        if (top.layer.id === 'db-point-symbols' && props.id) {
+          callbacksRef.current.onSelectProperty(
+            String(props.id),
+            props.coordinateKey ? String(props.coordinateKey) : null
+          );
+          return;
+        }
+
+        // F. Cluster Bubble -> Zoom into cluster bounds
+        if (top.layer.id === 'db-cluster-circles' && top.geometry.type === 'Point') {
+          const west = Number(props.west);
+          const south = Number(props.south);
+          const east = Number(props.east);
+          const north = Number(props.north);
+          const currentZoom = map.getZoom();
+          if (
+            Number.isFinite(west) &&
+            Number.isFinite(south) &&
+            Number.isFinite(east) &&
+            Number.isFinite(north) &&
+            (east - west > 0.0005 || north - south > 0.0005)
+          ) {
+            map.fitBounds(
+              [
+                [west, south],
+                [east, north],
+              ],
+              {
+                padding: 56,
+                maxZoom: Math.min(17.5, Math.max(currentZoom + 2, 15.2)),
+                duration: 500,
+              }
+            );
+          } else {
+            const coords = top.geometry.coordinates as [number, number];
+            map.easeTo({
+              center: coords,
+              zoom: Math.min(17.5, currentZoom + 2.2),
+              duration: 500,
+            });
+          }
+          return;
+        }
+
+        // G. Authoritative Parcel Boundary Click -> Open Canonical Property Preview
+        if (top.layer.id === 'db-parcel-fill' && props.id) {
+          callbacksRef.current.onSelectProperty(
+            String(props.id),
+            props.coordinateKey ? String(props.coordinateKey) : null
+          );
+          return;
+        }
+
+        // H. Omaha Neighborhood Association Boundary Click -> Filter by Neighborhood Polygon
+        if (
+          top.layer.id === 'db-nb-fill' &&
+          dataRef.current.layers.neighborhoods &&
+          props.slug
+        ) {
+          callbacksRef.current.onSelectNeighborhood(String(props.slug));
         }
       });
 
-      syncMapSources(map);
-      // Emit initial settled viewport once so the explorer loads exact canvas bounds
+      syncAllSourcesAndVisibility(map);
       callbacksRef.current.onViewportChange(readCurrentViewport(map));
     });
 
@@ -637,7 +1149,6 @@ export function PropertyMapCanvas({
       }
     });
 
-    // ResizeObserver keeps canvas crisp when user drags the desktop split-view divider
     const ro = new ResizeObserver(() => {
       map.resize();
     });
@@ -645,6 +1156,7 @@ export function PropertyMapCanvas({
 
     return () => {
       ro.disconnect();
+      popupRef.current?.remove();
       mapLoadedRef.current = false;
       map.remove();
       mapRef.current = null;
@@ -652,11 +1164,10 @@ export function PropertyMapCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [basemapConfig.styleUrl]);
 
-  // Sync GeoJSON sources whenever map results or selection/hover change
   useEffect(() => {
     const map = mapRef.current;
     if (map && mapLoadedRef.current) {
-      syncMapSources(map);
+      syncAllSourcesAndVisibility(map);
     }
   }, [
     mode,
@@ -667,9 +1178,14 @@ export function PropertyMapCanvas({
     selectedCoordinateKey,
     hoveredPropertyId,
     hoveredCoordinateKey,
+    selectedNeighborhoodSlug,
+    layers,
+    parcelsData,
+    codeData,
+    hotline311Data,
+    taxSalesData,
   ]);
 
-  // Smooth flyTo when user clicks a sidebar card to locate it on the map
   useEffect(() => {
     if (!flyToTarget || !mapRef.current || !mapLoadedRef.current) return;
     const map = mapRef.current;
@@ -680,6 +1196,18 @@ export function PropertyMapCanvas({
       duration: 450,
     });
   }, [flyToTarget]);
+
+  useEffect(() => {
+    if (!fitBoundsTarget || !mapRef.current || !mapLoadedRef.current) return;
+    const b = fitBoundsTarget.bbox;
+    mapRef.current.fitBounds(
+      [
+        [b.west, b.south],
+        [b.east, b.north],
+      ],
+      { padding: 48, maxZoom: 16.5, duration: 500 }
+    );
+  }, [fitBoundsTarget]);
 
   const handleResetOmaha = () => {
     const map = mapRef.current;
@@ -712,7 +1240,6 @@ export function PropertyMapCanvas({
         aria-label="Interactive Omaha Property Map"
       />
 
-      {/* WebGL Error Fallback */}
       {mapError && (
         <div
           role="alert"
@@ -763,7 +1290,6 @@ export function PropertyMapCanvas({
           )}
         </div>
 
-        {/* Manual Search This Area button when auto-search-as-I-move is turned off */}
         {!searchInBounds && needsManualSearch && (
           <button
             type="button"
@@ -776,8 +1302,8 @@ export function PropertyMapCanvas({
         )}
       </div>
 
-      {/* Top-Right Compact Map Controls */}
-      <div className="absolute top-14 sm:top-3 right-3 flex flex-col items-end gap-2 z-10">
+      {/* Top-Right Controls: Search-as-I-Move, Reset & Floating Layer Control */}
+      <div className="absolute top-14 sm:top-3 right-3 flex flex-col items-end gap-2 z-20">
         <div className="flex items-center gap-1.5 bg-white/95 backdrop-blur-xs border border-slate-200 rounded-xl p-1 shadow-sm">
           <label className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
             <input
@@ -802,9 +1328,25 @@ export function PropertyMapCanvas({
             <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </div>
+
+        <MapLayerControl
+          open={layersOpen}
+          onToggleOpen={() => setLayersOpen((v) => !v)}
+          layers={layers}
+          onChangeLayers={onChangeLayers}
+          aerialConfig={aerialConfig}
+          parcelsData={parcelsData}
+          parcelsLoading={parcelsLoading}
+          codeData={codeData}
+          codeLoading={codeLoading}
+          hotline311Data={hotline311Data}
+          hotline311Loading={hotline311Loading}
+          taxSalesData={taxSalesData}
+          taxSalesLoading={taxSalesLoading}
+        />
       </div>
 
-      {/* Bottom-Left Accessible Score Legend (lifted on mobile to clear attribution bar) */}
+      {/* Bottom-Left Accessible Score Legend */}
       <div className="absolute bottom-14 left-3 sm:bottom-3 z-10 max-w-[calc(100%-5.5rem)]">
         <MapLegend open={legendOpen} onToggle={() => setLegendOpen((v) => !v)} />
       </div>

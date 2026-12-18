@@ -18,6 +18,7 @@ import {
   ResearchValidationError,
 } from '@/lib/research/constants';
 import type { CompactPropertyScoreSummaryV2 } from '@/lib/scoring/v2';
+import { getOmahaNeighborhoodBySlug } from './neighborhoods';
 import type {
   LocationQuality,
   MapBoundingBox,
@@ -79,6 +80,14 @@ export const MAX_MAP_LIST_PAGE_SIZE = 50;
 export const DEFAULT_STACK_PAGE_SIZE = 25;
 export const MAX_STACK_PAGE_SIZE = 50;
 
+export const PARCEL_LAYER_MIN_ZOOM = 15.5;
+export const MAX_PARCEL_LAYER_POLYGONS = 500;
+export const CODE_LAYER_MIN_ZOOM = 12.5;
+export const MAX_CODE_LAYER_FEATURES = 1000;
+export const HOTLINE_311_LAYER_MIN_ZOOM = 12.5;
+export const MAX_HOTLINE_311_LAYER_FEATURES = 500;
+export const MAX_TAX_SALE_LAYER_FEATURES = 500;
+
 export const MAX_TAX_SALE_AMOUNT_FILTER_DOLLARS = 10_000_000;
 
 const VALID_MAP_MODES = new Set<MapQueryMode>(['auto', 'clusters', 'points']);
@@ -112,10 +121,49 @@ export const ALLOWED_MAP_PROPERTIES_QUERY_PARAMS = [
   'taxSaleYear',
   'minTaxSaleAmount',
   'coordinateKey',
+  'neighborhood',
   'page',
   'pageSize',
   'pointLimit',
   'include',
+] as const;
+
+export const ALLOWED_MAP_PARCELS_QUERY_PARAMS = [
+  ...ALL_DISCOVERY_FILTER_KEYS,
+  'bbox',
+  'zoom',
+  'minScore',
+  'confidence',
+  'freshness',
+  'taxSaleYear',
+  'minTaxSaleAmount',
+  'neighborhood',
+  'limit',
+] as const;
+
+export const ALLOWED_CODE_LAYER_QUERY_PARAMS = [
+  'bbox',
+  'zoom',
+  'mode',
+  'neighborhood',
+  'limit',
+] as const;
+
+export const ALLOWED_311_LAYER_QUERY_PARAMS = [
+  'bbox',
+  'zoom',
+  'conditionOnly',
+  'neighborhood',
+  'limit',
+] as const;
+
+export const ALLOWED_TAX_SALES_LAYER_QUERY_PARAMS = [
+  'bbox',
+  'zoom',
+  'taxSaleYear',
+  'minTaxSaleAmount',
+  'neighborhood',
+  'limit',
 ] as const;
 
 export const ALLOWED_MAP_PREVIEW_QUERY_PARAMS = [
@@ -402,6 +450,7 @@ export interface MapExtendedFilterParams {
   freshness?: MapScoreFreshnessFilter;
   taxSaleYear?: string;
   minTaxSaleAmountDollars?: number;
+  neighborhoodSlug?: string;
   coordinateKey?: {
     latitude: number;
     longitude: number;
@@ -564,6 +613,17 @@ export function parseMapPropertiesQuery(
     mapFilters.coordinateKey = parseCoordinateKeyParam(rawCoordKey);
   }
 
+  const rawNeighborhood = searchParams.get('neighborhood');
+  if (rawNeighborhood !== null && rawNeighborhood.trim() !== '') {
+    const matched = getOmahaNeighborhoodBySlug(rawNeighborhood);
+    if (!matched) {
+      throw new ResearchValidationError(
+        'Invalid neighborhood parameter. Must match an official City of Omaha registered neighborhood association.'
+      );
+    }
+    mapFilters.neighborhoodSlug = matched.properties.slug;
+  }
+
   // Pagination & point cap
   const page = parseStrictBoundedInt(
     searchParams.get('page'),
@@ -641,4 +701,281 @@ export function parseMapPreviewQuery(
   );
 
   return { includeStack, stackPage, stackPageSize };
+}
+
+export interface ParsedMapParcelsQuery {
+  discoveryFilters: EligiblePropertyFilterParams;
+  mapFilters: MapExtendedFilterParams;
+  bbox: MapBoundingBox;
+  bboxClamped: boolean;
+  disjointFromOmaha: boolean;
+  zoom: number;
+  limit: number;
+}
+
+export function parseMapParcelsQuery(
+  searchParams: URLSearchParams,
+  options?: { referenceDateIso?: string }
+): ParsedMapParcelsQuery {
+  assertNoDuplicateQueryParams(searchParams);
+  assertAllowedQueryParams(searchParams, ALLOWED_MAP_PARCELS_QUERY_PARAMS);
+
+  const rawDiscovery = extractDiscoveryParamsFromSearchParams(searchParams);
+  const { filters: discoveryFilters } = parseDiscoveryFilterParams(rawDiscovery, {
+    strict: true,
+    referenceDateIso: options?.referenceDateIso,
+  });
+
+  const rawBbox = searchParams.get('bbox');
+  let bbox: MapBoundingBox = { ...OMAHA_DEFAULT_BBOX };
+  let bboxClamped = false;
+  let disjointFromOmaha = false;
+  if (rawBbox !== null && rawBbox.trim() !== '') {
+    const parsedBbox = parseAndClampOmahaBbox(rawBbox);
+    bbox = parsedBbox.bbox;
+    bboxClamped = parsedBbox.bboxClamped;
+    disjointFromOmaha = parsedBbox.disjointFromOmaha;
+  }
+
+  const rawZoom = searchParams.get('zoom');
+  let zoom = OMAHA_DEFAULT_ZOOM;
+  if (rawZoom !== null && rawZoom.trim() !== '') {
+    const parsedZoom = Number(rawZoom.trim());
+    if (!Number.isFinite(parsedZoom) || parsedZoom < MIN_MAP_ZOOM || parsedZoom > MAX_MAP_ZOOM) {
+      throw new ResearchValidationError(
+        `Invalid zoom parameter. Expected a number between ${MIN_MAP_ZOOM} and ${MAX_MAP_ZOOM}.`
+      );
+    }
+    zoom = Number(parsedZoom.toFixed(2));
+  }
+
+  const mapFilters: MapExtendedFilterParams = {};
+  const rawMinScore = searchParams.get('minScore');
+  if (rawMinScore !== null && rawMinScore.trim() !== '') {
+    const parsedMinScore = parseStrictBoundedInt(rawMinScore, 'minScore', 0, 100, 0);
+    const tierMin = discoveryFilters.scoreTier
+      ? getScoreTierMinScore(discoveryFilters.scoreTier)
+      : 0;
+    mapFilters.minScore = Math.max(parsedMinScore, tierMin);
+  }
+  const rawConfidence = searchParams.get('confidence');
+  if (rawConfidence !== null && rawConfidence.trim() !== '') {
+    const upper = rawConfidence.trim().toUpperCase() as MapScoreConfidenceFilter;
+    if (!VALID_CONFIDENCE_FILTERS.has(upper)) {
+      throw new ResearchValidationError(
+        'Invalid confidence parameter. Allowed values: HIGH, MEDIUM, LOW.'
+      );
+    }
+    mapFilters.confidence = upper;
+  }
+  const rawFreshness = searchParams.get('freshness');
+  if (rawFreshness !== null && rawFreshness.trim() !== '') {
+    const upper = rawFreshness.trim().toUpperCase() as MapScoreFreshnessFilter;
+    if (!VALID_FRESHNESS_FILTERS.has(upper)) {
+      throw new ResearchValidationError(
+        'Invalid freshness parameter. Allowed values: FRESH, STALE_CAPPED.'
+      );
+    }
+    mapFilters.freshness = upper;
+  }
+  const rawTaxSaleYear = searchParams.get('taxSaleYear');
+  if (rawTaxSaleYear !== null && rawTaxSaleYear.trim() !== '') {
+    mapFilters.taxSaleYear = String(
+      parseStrictBoundedInt(rawTaxSaleYear, 'taxSaleYear', 2000, 2100, 2024)
+    );
+  }
+  const rawMinTaxSaleAmount = searchParams.get('minTaxSaleAmount');
+  if (rawMinTaxSaleAmount !== null && rawMinTaxSaleAmount.trim() !== '') {
+    mapFilters.minTaxSaleAmountDollars = parseStrictBoundedInt(
+      rawMinTaxSaleAmount,
+      'minTaxSaleAmount',
+      0,
+      MAX_TAX_SALE_AMOUNT_FILTER_DOLLARS,
+      0
+    );
+  }
+  const rawNeighborhood = searchParams.get('neighborhood');
+  if (rawNeighborhood !== null && rawNeighborhood.trim() !== '') {
+    const matched = getOmahaNeighborhoodBySlug(rawNeighborhood);
+    if (!matched) {
+      throw new ResearchValidationError(
+        'Invalid neighborhood parameter. Must match an official City of Omaha registered neighborhood association.'
+      );
+    }
+    mapFilters.neighborhoodSlug = matched.properties.slug;
+  }
+
+  const limit = parseStrictBoundedInt(
+    searchParams.get('limit'),
+    'limit',
+    1,
+    MAX_PARCEL_LAYER_POLYGONS,
+    MAX_PARCEL_LAYER_POLYGONS
+  );
+
+  return {
+    discoveryFilters,
+    mapFilters,
+    bbox,
+    bboxClamped,
+    disjointFromOmaha,
+    zoom,
+    limit,
+  };
+}
+
+function parseOverlayBboxZoomNeighborhood(searchParams: URLSearchParams) {
+  const rawBbox = searchParams.get('bbox');
+  let bbox: MapBoundingBox = { ...OMAHA_DEFAULT_BBOX };
+  let disjointFromOmaha = false;
+  if (rawBbox !== null && rawBbox.trim() !== '') {
+    const parsedBbox = parseAndClampOmahaBbox(rawBbox);
+    bbox = parsedBbox.bbox;
+    disjointFromOmaha = parsedBbox.disjointFromOmaha;
+  }
+
+  const rawZoom = searchParams.get('zoom');
+  let zoom = OMAHA_DEFAULT_ZOOM;
+  if (rawZoom !== null && rawZoom.trim() !== '') {
+    const parsedZoom = Number(rawZoom.trim());
+    if (!Number.isFinite(parsedZoom) || parsedZoom < MIN_MAP_ZOOM || parsedZoom > MAX_MAP_ZOOM) {
+      throw new ResearchValidationError(
+        `Invalid zoom parameter. Expected a number between ${MIN_MAP_ZOOM} and ${MAX_MAP_ZOOM}.`
+      );
+    }
+    zoom = Number(parsedZoom.toFixed(2));
+  }
+
+  let neighborhoodSlug: string | undefined;
+  const rawNeighborhood = searchParams.get('neighborhood');
+  if (rawNeighborhood !== null && rawNeighborhood.trim() !== '') {
+    const matched = getOmahaNeighborhoodBySlug(rawNeighborhood);
+    if (!matched) {
+      throw new ResearchValidationError(
+        'Invalid neighborhood parameter. Must match an official City of Omaha registered neighborhood association.'
+      );
+    }
+    neighborhoodSlug = matched.properties.slug;
+  }
+
+  return { bbox, disjointFromOmaha, zoom, neighborhoodSlug };
+}
+
+export interface ParsedCodeEnforcementLayerQuery {
+  bbox: MapBoundingBox;
+  disjointFromOmaha: boolean;
+  zoom: number;
+  mode: 'all' | 'active' | 'historical';
+  neighborhoodSlug?: string;
+  limit: number;
+}
+
+export function parseCodeEnforcementLayerQuery(
+  searchParams: URLSearchParams
+): ParsedCodeEnforcementLayerQuery {
+  assertNoDuplicateQueryParams(searchParams);
+  assertAllowedQueryParams(searchParams, ALLOWED_CODE_LAYER_QUERY_PARAMS);
+
+  const base = parseOverlayBboxZoomNeighborhood(searchParams);
+  const rawMode = (searchParams.get('mode') ?? 'all').trim().toLowerCase();
+  if (rawMode !== 'all' && rawMode !== 'active' && rawMode !== 'historical') {
+    throw new ResearchValidationError(
+      'Invalid mode parameter. Allowed values: all, active, historical.'
+    );
+  }
+  const limit = parseStrictBoundedInt(
+    searchParams.get('limit'),
+    'limit',
+    1,
+    MAX_CODE_LAYER_FEATURES,
+    MAX_CODE_LAYER_FEATURES
+  );
+
+  return { ...base, mode: rawMode, limit };
+}
+
+export interface ParsedUnverified311LayerQuery {
+  bbox: MapBoundingBox;
+  disjointFromOmaha: boolean;
+  zoom: number;
+  conditionOnly: boolean;
+  neighborhoodSlug?: string;
+  limit: number;
+}
+
+export function parseUnverified311LayerQuery(
+  searchParams: URLSearchParams
+): ParsedUnverified311LayerQuery {
+  assertNoDuplicateQueryParams(searchParams);
+  assertAllowedQueryParams(searchParams, ALLOWED_311_LAYER_QUERY_PARAMS);
+
+  const base = parseOverlayBboxZoomNeighborhood(searchParams);
+  const rawCond = searchParams.get('conditionOnly');
+  let conditionOnly = true;
+  if (rawCond === 'false') {
+    conditionOnly = false;
+  } else if (rawCond !== null && rawCond !== '' && rawCond !== 'true') {
+    throw new ResearchValidationError(
+      'Invalid conditionOnly parameter. Expected "true" or "false".'
+    );
+  }
+
+  const limit = parseStrictBoundedInt(
+    searchParams.get('limit'),
+    'limit',
+    1,
+    MAX_HOTLINE_311_LAYER_FEATURES,
+    MAX_HOTLINE_311_LAYER_FEATURES
+  );
+
+  return { ...base, conditionOnly, limit };
+}
+
+export interface ParsedTaxSalesLayerQuery {
+  bbox: MapBoundingBox;
+  disjointFromOmaha: boolean;
+  zoom: number;
+  taxSaleYear?: string;
+  minTaxSaleAmountDollars?: number;
+  neighborhoodSlug?: string;
+  limit: number;
+}
+
+export function parseTaxSalesLayerQuery(
+  searchParams: URLSearchParams
+): ParsedTaxSalesLayerQuery {
+  assertNoDuplicateQueryParams(searchParams);
+  assertAllowedQueryParams(searchParams, ALLOWED_TAX_SALES_LAYER_QUERY_PARAMS);
+
+  const base = parseOverlayBboxZoomNeighborhood(searchParams);
+
+  let taxSaleYear: string | undefined;
+  const rawYear = searchParams.get('taxSaleYear');
+  if (rawYear !== null && rawYear.trim() !== '') {
+    taxSaleYear = String(
+      parseStrictBoundedInt(rawYear, 'taxSaleYear', 2000, 2100, 2024)
+    );
+  }
+
+  let minTaxSaleAmountDollars: number | undefined;
+  const rawAmt = searchParams.get('minTaxSaleAmount');
+  if (rawAmt !== null && rawAmt.trim() !== '') {
+    minTaxSaleAmountDollars = parseStrictBoundedInt(
+      rawAmt,
+      'minTaxSaleAmount',
+      0,
+      MAX_TAX_SALE_AMOUNT_FILTER_DOLLARS,
+      0
+    );
+  }
+
+  const limit = parseStrictBoundedInt(
+    searchParams.get('limit'),
+    'limit',
+    1,
+    MAX_TAX_SALE_LAYER_FEATURES,
+    MAX_TAX_SALE_LAYER_FEATURES
+  );
+
+  return { ...base, taxSaleYear, minTaxSaleAmountDollars, limit };
 }

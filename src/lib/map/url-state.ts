@@ -24,6 +24,7 @@ export interface MapExplorerUrlState extends DiscoveryFilterParams {
   freshness?: string;
   taxSaleYear?: string;
   minTaxSaleAmount?: string;
+  neighborhood?: string;
   page?: string;
   selected?: string;
 }
@@ -39,6 +40,7 @@ export const MAP_SPECIFIC_URL_KEYS: ReadonlyArray<
   'freshness',
   'taxSaleYear',
   'minTaxSaleAmount',
+  'neighborhood',
   'page',
   'selected',
 ];
@@ -161,6 +163,9 @@ export function buildMapApiQueryString(
   if (state.minTaxSaleAmount && state.minTaxSaleAmount.trim() !== '') {
     qs.set('minTaxSaleAmount', state.minTaxSaleAmount.trim());
   }
+  if (state.neighborhood && state.neighborhood.trim() !== '') {
+    qs.set('neighborhood', state.neighborhood.trim());
+  }
 
   if (state.page && state.page.trim() !== '' && state.page.trim() !== '1') {
     qs.set('page', state.page.trim());
@@ -187,7 +192,7 @@ export function countActiveMapFilters(state: MapExplorerUrlState): number {
       count++;
     }
   }
-  for (const key of ['minScore', 'confidence', 'freshness', 'taxSaleYear', 'minTaxSaleAmount'] as const) {
+  for (const key of ['minScore', 'confidence', 'freshness', 'taxSaleYear', 'minTaxSaleAmount', 'neighborhood'] as const) {
     const val = state[key];
     if (typeof val === 'string' && val.trim() !== '') {
       count++;

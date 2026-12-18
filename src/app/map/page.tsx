@@ -2,7 +2,10 @@ import React from 'react';
 import type { Metadata } from 'next';
 import { prisma } from '@/lib/db';
 import { getOptionalSessionUser } from '@/lib/auth';
-import { resolveBasemapProviderConfig } from '@/lib/map/basemap-config';
+import {
+  resolveBasemapProviderConfig,
+  resolveDogisAerialOverlayConfig,
+} from '@/lib/map/basemap-config';
 import type { MapExplorerUrlState } from '@/lib/map/url-state';
 import { MapExplorerShell } from '@/components/map/MapExplorerShell';
 import type { LeadStatus, PriorityLevel } from '@/types';
@@ -22,6 +25,7 @@ interface MapPageProps {
 export default async function MapPage({ searchParams }: MapPageProps) {
   const params = await searchParams;
   const basemapConfig = resolveBasemapProviderConfig();
+  const aerialConfig = resolveDogisAerialOverlayConfig();
   const sessionUser = await getOptionalSessionUser();
 
   // For authenticated users ONLY, load their bounded (<= 500) saved-property status map
@@ -58,6 +62,7 @@ export default async function MapPage({ searchParams }: MapPageProps) {
     <MapExplorerShell
       initialUrlState={params}
       basemapConfig={basemapConfig}
+      aerialConfig={aerialConfig}
       isAuthenticated={Boolean(sessionUser)}
       initialSavedMap={initialSavedMap}
     />

@@ -4,12 +4,24 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic';
 import { ChevronUp, GripVertical, List, Loader2, Map as MapIcon } from 'lucide-react';
 import type { LeadStatus, PriorityLevel } from '@/types';
-import type { BasemapProviderConfig } from '@/lib/map/basemap-config';
+import type {
+  AerialOverlayConfig,
+  BasemapProviderConfig,
+} from '@/lib/map/basemap-config';
 import type {
   MapBoundingBox,
+  MapCodeEnforcementLayerResponseDTO,
   MapListItemDTO,
+  MapParcelsResponseDTO,
   MapPropertiesResponseDTO,
+  MapTaxSalesLayerResponseDTO,
+  MapUnverified311LayerResponseDTO,
 } from '@/lib/map/types';
+import {
+  getOmahaNeighborhoodBbox,
+  getOmahaNeighborhoodBySlug,
+} from '@/lib/map/neighborhoods';
+import type { ActiveMapLayersState } from './MapLayerControl';
 import {
   OMAHA_DEFAULT_BBOX,
   OMAHA_DEFAULT_ZOOM,
@@ -41,6 +53,7 @@ const PropertyMapCanvas = dynamic(
 export interface MapExplorerShellProps {
   initialUrlState: MapExplorerUrlState;
   basemapConfig: BasemapProviderConfig;
+  aerialConfig: AerialOverlayConfig;
   isAuthenticated: boolean;
   initialSavedMap: Record<string, { status: LeadStatus; priority: PriorityLevel }>;
 }
@@ -53,6 +66,7 @@ const VIEWPORT_DEBOUNCE_MS = 260;
 export function MapExplorerShell({
   initialUrlState,
   basemapConfig,
+  aerialConfig,
   isAuthenticated,
   initialSavedMap,
 }: MapExplorerShellProps) {
@@ -99,6 +113,34 @@ export function MapExplorerShell({
     zoom?: number;
     seq: number;
   } | null>(null);
+  const [fitBoundsTarget, setFitBoundsTarget] = useState<{
+    bbox: MapBoundingBox;
+    seq: number;
+  } | null>(null);
+
+  // Phase 3 Independent Geographic Layer State (opt-in overlays, zero unneeded fetches when off)
+  const [layers, setLayers] = useState<ActiveMapLayersState>(() => ({
+    basemap: 'street',
+    parcels: false,
+    codeEnforcement: false,
+    codeMode: 'all',
+    unverified311: false,
+    taxSales: false,
+    taxSaleYear: initialUrlState.taxSaleYear ?? '',
+    minTaxSaleAmount: initialUrlState.minTaxSaleAmount ?? '',
+    neighborhoods: Boolean(initialUrlState.neighborhood),
+  }));
+
+  const [parcelsData, setParcelsData] = useState<MapParcelsResponseDTO | null>(null);
+  const [parcelsLoading, setParcelsLoading] = useState(false);
+  const [codeData, setCodeData] = useState<MapCodeEnforcementLayerResponseDTO | null>(null);
+  const [codeLoading, setCodeLoading] = useState(false);
+  const [hotline311Data, setHotline311Data] =
+    useState<MapUnverified311LayerResponseDTO | null>(null);
+  const [hotline311Loading, setHotline311Loading] = useState(false);
+  const [taxSalesData, setTaxSalesData] =
+    useState<MapTaxSalesLayerResponseDTO | null>(null);
+  const [taxSalesLoading, setTaxSalesLoading] = useState(false);
 
   // Desktop resizable divider state (38% left / 62% right default)
   const [splitPercent, setSplitPercent] = useState(DEFAULT_SPLIT_PERCENT);
@@ -226,6 +268,153 @@ export function MapExplorerShell({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Independent debounced + AbortController overlay fetches (ONLY run when toggled ON)
+  useEffect(() => {
+    if (!layers.parcels) {
+      setParcelsData(null);
+      setParcelsLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setParcelsLoading(true);
+      try {
+        const qs = new URLSearchParams(
+          buildMapApiQueryString(urlState, {
+            bbox: viewport.bbox,
+            zoom: viewport.zoom,
+          })
+        );
+        qs.delete('page');
+        qs.delete('pageSize');
+        qs.delete('searchInBounds');
+        qs.delete('include');
+        const res = await fetch(`/api/map/parcels?${qs.toString()}`, {
+          signal: controller.signal,
+        });
+        if (res.ok && !controller.signal.aborted) {
+          setParcelsData((await res.json()) as MapParcelsResponseDTO);
+        }
+      } catch {
+        // Ignore aborted requests
+      } finally {
+        if (!controller.signal.aborted) setParcelsLoading(false);
+      }
+    }, 220);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [layers.parcels, viewport, urlState]);
+
+  useEffect(() => {
+    if (!layers.codeEnforcement) {
+      setCodeData(null);
+      setCodeLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setCodeLoading(true);
+      try {
+        const qs = new URLSearchParams({
+          bbox: formatBboxParam(viewport.bbox),
+          zoom: viewport.zoom.toFixed(2),
+          mode: layers.codeMode,
+        });
+        if (urlState.neighborhood) qs.set('neighborhood', urlState.neighborhood);
+        const res = await fetch(`/api/map/layers/code-enforcement?${qs.toString()}`, {
+          signal: controller.signal,
+        });
+        if (res.ok && !controller.signal.aborted) {
+          setCodeData((await res.json()) as MapCodeEnforcementLayerResponseDTO);
+        }
+      } catch {
+        // Ignore aborted requests
+      } finally {
+        if (!controller.signal.aborted) setCodeLoading(false);
+      }
+    }, 220);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [layers.codeEnforcement, layers.codeMode, viewport, urlState.neighborhood]);
+
+  useEffect(() => {
+    if (!layers.unverified311) {
+      setHotline311Data(null);
+      setHotline311Loading(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setHotline311Loading(true);
+      try {
+        const qs = new URLSearchParams({
+          bbox: formatBboxParam(viewport.bbox),
+          zoom: viewport.zoom.toFixed(2),
+        });
+        if (urlState.neighborhood) qs.set('neighborhood', urlState.neighborhood);
+        const res = await fetch(`/api/map/layers/unverified-311?${qs.toString()}`, {
+          signal: controller.signal,
+        });
+        if (res.ok && !controller.signal.aborted) {
+          setHotline311Data((await res.json()) as MapUnverified311LayerResponseDTO);
+        }
+      } catch {
+        // Ignore aborted requests
+      } finally {
+        if (!controller.signal.aborted) setHotline311Loading(false);
+      }
+    }, 220);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [layers.unverified311, viewport, urlState.neighborhood]);
+
+  useEffect(() => {
+    if (!layers.taxSales) {
+      setTaxSalesData(null);
+      setTaxSalesLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setTaxSalesLoading(true);
+      try {
+        const qs = new URLSearchParams({
+          bbox: formatBboxParam(viewport.bbox),
+          zoom: viewport.zoom.toFixed(2),
+        });
+        if (layers.taxSaleYear) qs.set('taxSaleYear', layers.taxSaleYear);
+        if (layers.minTaxSaleAmount) qs.set('minTaxSaleAmount', layers.minTaxSaleAmount);
+        if (urlState.neighborhood) qs.set('neighborhood', urlState.neighborhood);
+        const res = await fetch(`/api/map/layers/tax-sales?${qs.toString()}`, {
+          signal: controller.signal,
+        });
+        if (res.ok && !controller.signal.aborted) {
+          setTaxSalesData((await res.json()) as MapTaxSalesLayerResponseDTO);
+        }
+      } catch {
+        // Ignore aborted requests
+      } finally {
+        if (!controller.signal.aborted) setTaxSalesLoading(false);
+      }
+    }, 220);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    layers.taxSales,
+    layers.taxSaleYear,
+    layers.minTaxSaleAmount,
+    viewport,
+    urlState.neighborhood,
+  ]);
+
   // Desktop split-view pointer drag handler
   useEffect(() => {
     const handlePointerMove = (e: PointerEvent) => {
@@ -296,6 +485,44 @@ export function MapExplorerShell({
       return next;
     });
   }, [scheduleFetch, syncBrowserUrl, viewport]);
+
+  const handleSelectNeighborhood = useCallback(
+    (slug: string | undefined) => {
+      const feature = slug ? getOmahaNeighborhoodBySlug(slug) : null;
+      const nbBbox = feature ? getOmahaNeighborhoodBbox(feature) : null;
+
+      if (feature) {
+        setLayers((prev) => ({ ...prev, neighborhoods: true }));
+      }
+      if (nbBbox) {
+        setFitBoundsTarget((prev) => ({
+          bbox: nbBbox,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+      }
+
+      setUrlState((prev) => {
+        const next: MapExplorerUrlState = {
+          ...prev,
+          neighborhood: feature ? feature.properties.slug : undefined,
+          bbox: nbBbox ? formatBboxParam(nbBbox) : prev.bbox,
+          page: '1',
+        };
+        syncBrowserUrl(next);
+        scheduleFetch(
+          next,
+          nbBbox ? { bbox: nbBbox, zoom: Math.max(viewport.zoom, 13.5) } : viewport,
+          true
+        );
+        return next;
+      });
+    },
+    [scheduleFetch, syncBrowserUrl, viewport]
+  );
+
+  const handleChangeLayers = useCallback((patch: Partial<ActiveMapLayersState>) => {
+    setLayers((prev) => ({ ...prev, ...patch }));
+  }, []);
 
   const handleToggleSearchInBounds = useCallback(
     (nextSearchInBounds: boolean) => {
@@ -456,6 +683,7 @@ export function MapExplorerShell({
         <MapFilterBar
           state={urlState}
           onUpdateFilters={handleUpdateFilters}
+          onSelectNeighborhood={handleSelectNeighborhood}
           onResetFilters={handleResetFilters}
         />
 
@@ -507,6 +735,7 @@ export function MapExplorerShell({
           <MapFilterBar
             state={urlState}
             onUpdateFilters={handleUpdateFilters}
+            onSelectNeighborhood={handleSelectNeighborhood}
             onResetFilters={handleResetFilters}
           />
         </div>
@@ -520,6 +749,7 @@ export function MapExplorerShell({
       >
         <PropertyMapCanvas
           basemapConfig={basemapConfig}
+          aerialConfig={aerialConfig}
           initialBbox={initialBbox}
           initialZoom={initialZoom}
           mode={response?.mode ?? 'clusters'}
@@ -535,12 +765,25 @@ export function MapExplorerShell({
           selectedCoordinateKey={selectedCoordinateKey}
           hoveredPropertyId={hoveredPropertyId}
           hoveredCoordinateKey={hoveredCoordinateKey}
+          selectedNeighborhoodSlug={urlState.neighborhood ?? null}
           flyToTarget={flyToTarget}
+          fitBoundsTarget={fitBoundsTarget}
+          layers={layers}
+          onChangeLayers={handleChangeLayers}
+          parcelsData={parcelsData}
+          parcelsLoading={parcelsLoading}
+          codeData={codeData}
+          codeLoading={codeLoading}
+          hotline311Data={hotline311Data}
+          hotline311Loading={hotline311Loading}
+          taxSalesData={taxSalesData}
+          taxSalesLoading={taxSalesLoading}
           onViewportChange={handleViewportChange}
           onToggleSearchInBounds={handleToggleSearchInBounds}
           onManualSearchThisArea={handleManualSearchThisArea}
           onSelectProperty={handleSelectProperty}
           onSelectStack={handleSelectStack}
+          onSelectNeighborhood={handleSelectNeighborhood}
         />
 
         <PropertyPreviewDrawer

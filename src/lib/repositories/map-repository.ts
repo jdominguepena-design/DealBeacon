@@ -50,6 +50,10 @@ import {
   type ParsedMapPreviewQuery,
   type ParsedMapPropertiesQuery,
 } from '../map/validation';
+import {
+  filterRecordsInsideNeighborhood,
+  getOmahaNeighborhoodBySlug,
+} from '../map/neighborhoods';
 import type {
   MapClusterDTO,
   MapCoordinateStackDTO,
@@ -159,12 +163,44 @@ export function buildMapOrderBySql(
 }
 
 /**
+ * Resolves the exact set of `INSIDE_OMAHA` property IDs whose verified WGS84
+ * centroid lies strictly inside an official City of Omaha neighborhood polygon.
+ * Uses the existing `(latitude, longitude)` B-tree index as a tight bounding-box
+ * pre-filter followed by exact ray-casting polygon containment (including holes).
+ */
+export async function resolveNeighborhoodContainedPropertyIds(
+  db: PrismaClient,
+  neighborhoodSlug: string
+): Promise<string[]> {
+  const neighborhood = getOmahaNeighborhoodBySlug(neighborhoodSlug);
+  if (!neighborhood) return [];
+  const { west, south, east, north } = neighborhood.properties;
+  const candidates = await db.$queryRaw<
+    Array<{ id: string; latitude: number | null; longitude: number | null }>
+  >(Prisma.sql`
+    SELECT p."id", p."latitude", p."longitude"
+    FROM "properties" p
+    WHERE p."municipalJurisdiction" = 'INSIDE_OMAHA'
+      AND p."latitude" IS NOT NULL
+      AND p."longitude" IS NOT NULL
+      AND p."latitude" >= ${south}
+      AND p."latitude" <= ${north}
+      AND p."longitude" >= ${west}
+      AND p."longitude" <= ${east}
+  `);
+  return filterRecordsInsideNeighborhood(candidates, neighborhood).map((c) => c.id);
+}
+
+/**
  * Composes strictly parameterized SQL JOIN and WHERE fragments reusing
  * `buildSnapshotSortSqlQueries()` for 100% parity with `/properties` discovery,
  * plus optional Stage 20b.5 map-specific filters (minScore, confidence, freshness,
- * taxSaleYear, minTaxSaleAmount, coordinateKey, and viewport bbox).
+ * taxSaleYear, minTaxSaleAmount, coordinateKey, neighborhood polygon, and viewport bbox).
  */
-export function buildMapFilterSqlParts(input: ParsedMapPropertiesQuery): {
+export function buildMapFilterSqlParts(
+  input: ParsedMapPropertiesQuery,
+  neighborhoodContainedIds?: string[] | null
+): {
   joinClause: Prisma.Sql;
   baseWhereSql: Prisma.Sql;
   mappableWhereSql: Prisma.Sql;
@@ -244,6 +280,14 @@ export function buildMapFilterSqlParts(input: ParsedMapPropertiesQuery): {
         AND ROUND(p."longitude"::numeric, 6) = ${longitude}
       )`
     );
+  }
+
+  if (neighborhoodContainedIds !== undefined && neighborhoodContainedIds !== null) {
+    if (neighborhoodContainedIds.length === 0) {
+      extraClauses.push(Prisma.sql`1 = 0`);
+    } else {
+      extraClauses.push(Prisma.sql`p."id" = ANY(${neighborhoodContainedIds}::text[])`);
+    }
   }
 
   // Base scope for totalMatching & list: applies viewport bbox when searchInBounds=true
@@ -559,6 +603,13 @@ export async function queryMapProperties(
     };
   }
 
+  const neighborhoodContainedIds = input.mapFilters.neighborhoodSlug
+    ? await resolveNeighborhoodContainedPropertyIds(
+        db,
+        input.mapFilters.neighborhoodSlug
+      )
+    : null;
+
   const {
     joinClause,
     baseWhereSql,
@@ -566,7 +617,7 @@ export async function queryMapProperties(
     unmappableWhereSql,
     sortBy,
     hasValidScoreFilter,
-  } = buildMapFilterSqlParts(input);
+  } = buildMapFilterSqlParts(input, neighborhoodContainedIds);
 
   const listSkip = (input.page - 1) * input.pageSize;
   const includeMap = input.include !== 'list';
